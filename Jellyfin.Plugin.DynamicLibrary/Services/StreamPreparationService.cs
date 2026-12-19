@@ -26,7 +26,14 @@ public class StreamPreparationService
 
     // Must outlast a paused film: Jellyfin looks the source up again when it restarts a conversion
     private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(12);
-    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(60);
+    // A torrent nobody has watched lately can take minutes to deliver its first megabyte
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMinutes(3);
+
+    // Clients give up on PlaybackInfo after about 30 s (the Android TV app does), so answer well before
+    private static readonly TimeSpan ClientWait = TimeSpan.FromSeconds(20);
+
+    // Running probes by source id: a retry joins the probe instead of starting over
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<PreparedStream?>> _probes = new();
 
     private readonly IMediaEncoder _mediaEncoder;
     private readonly IUserManager _userManager;
@@ -63,8 +70,36 @@ public class StreamPreparationService
             return response;
         }
 
-        var firstUse = !_cache.TryGetValue<PreparedStream>(CachePrefix + source.Id, out var stream);
-        stream ??= await ProbeAsync(item, source, context.HttpContext.RequestAborted);
+        // While a probe runs the cache only holds the stream URL (for the redirect endpoint), no codecs
+        var firstUse = !_cache.TryGetValue<PreparedStream>(CachePrefix + source.Id, out var stream)
+            || stream == null || stream.MediaStreams.Count == 0;
+        if (firstUse)
+        {
+            // Not tied to the request: when the client gives up, the probe goes on and the retry uses it
+            var probe = _probes.GetOrAdd(source.Id, _ => ProbeAsync(item, source));
+            try
+            {
+                await Task.WhenAny(probe, Task.Delay(ClientWait, context.HttpContext.RequestAborted));
+            }
+            catch (OperationCanceledException)
+            {
+                // The client left; the probe carries on
+            }
+
+            if (!probe.IsCompleted)
+            {
+                _logger.LogInformation(
+                    "[DynamicLibrary] {Name}: the source is still starting, playing it unchecked while its codecs are read",
+                    item.Name);
+                return response;
+            }
+
+            stream = await probe;
+
+            // In case the probe finished before it was registered
+            _probes.TryRemove(new KeyValuePair<string, Task<PreparedStream?>>(source.Id, probe));
+        }
+
         if (stream == null)
         {
             return response;
@@ -147,14 +182,13 @@ public class StreamPreparationService
     private string LocalUrl(string id) =>
         $"{_appHost.GetApiUrlForLocalAccess(allowHttps: false).TrimEnd('/')}/DynamicLibrary/Source/{id}";
 
-    private async Task<PreparedStream?> ProbeAsync(BaseItem item, MediaSourceInfo source, CancellationToken cancellationToken)
+    private async Task<PreparedStream?> ProbeAsync(BaseItem item, MediaSourceInfo source)
     {
         var key = CachePrefix + source.Id;
 
         // Stored before probing, because ffprobe also goes through the redirect endpoint
         _cache.Set(key, new PreparedStream { Url = source.Path }, ProbeTimeout + ProbeTimeout);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(ProbeTimeout);
+        using var timeout = new CancellationTokenSource(ProbeTimeout);
         try
         {
             var info = await _mediaEncoder.GetMediaInfo(
@@ -174,7 +208,7 @@ public class StreamPreparationService
                 item.Name,
                 info.Container,
                 string.Join(", ", info.MediaStreams.Where(s => s.Type is MediaStreamType.Video or MediaStreamType.Audio).Select(s => $"{s.Index}:{s.Codec}/{s.Language}")));
-            return new PreparedStream
+            var stream = new PreparedStream
             {
                 Url = source.Path,
                 Container = info.Container ?? source.Container,
@@ -182,12 +216,20 @@ public class StreamPreparationService
                 Bitrate = info.Bitrate,
                 MediaStreams = info.MediaStreams
             };
+
+            // Cached here too, so a retry finds it when the client that started the probe has left
+            _cache.Set(key, stream, CacheDuration);
+            return stream;
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex)
         {
             _cache.Remove(key);
             _logger.LogWarning("[DynamicLibrary] Could not read the codecs of {Name}, playing it unchecked: {Error}", item.Name, ex.Message);
             return null;
+        }
+        finally
+        {
+            _probes.TryRemove(source.Id, out _);
         }
     }
 

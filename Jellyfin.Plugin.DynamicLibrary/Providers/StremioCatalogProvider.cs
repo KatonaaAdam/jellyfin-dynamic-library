@@ -265,6 +265,11 @@ public class StremioCatalogProvider : ICatalogProvider
 
             return results.Take(maxResults).ToList();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The client dropped the request (e.g. search-as-you-type moved on to a longer query)
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[StremioCatalog] Error searching for {Type}: {Query}", type, query);

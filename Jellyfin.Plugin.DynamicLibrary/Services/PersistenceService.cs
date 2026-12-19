@@ -250,14 +250,17 @@ public class PersistenceService
     /// </summary>
     public bool ItemExistsInLibrary(string providerName, string providerId)
     {
+        // Without a type filter Jellyfin checks the provider ids of every item (episodes included),
+        // which takes seconds per call on a large library.
         var query = new InternalItemsQuery
         {
+            IncludeItemTypes = new[] { BaseItemKind.Movie, BaseItemKind.Series },
             HasAnyProviderId = new Dictionary<string, string> { { providerName, providerId } },
-            Recursive = true
+            Recursive = true,
+            Limit = 1
         };
 
-        var result = _libraryManager.GetItemsResult(query);
-        return result.TotalRecordCount > 0;
+        return _libraryManager.GetCount(query) > 0;
     }
 
     /// <summary>

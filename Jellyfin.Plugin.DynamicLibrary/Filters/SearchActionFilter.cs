@@ -207,6 +207,10 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
                 TotalRecordCount = totalCount
             });
         }
+        catch (OperationCanceledException) when (context.HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            // The client gave up on this search (search-as-you-type sends a new one per keystroke)
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error merging dynamic search results for '{Query}'", searchTerm);
@@ -245,15 +249,17 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
     {
         try
         {
+            // Without a type filter Jellyfin checks the provider ids of every item (episodes included),
+            // which takes seconds per call on a large library.
             var query = new InternalItemsQuery
             {
+                IncludeItemTypes = new[] { BaseItemKind.Movie, BaseItemKind.Series },
                 HasAnyProviderId = new Dictionary<string, string> { { providerName, providerId } },
                 Recursive = true,
                 Limit = 1 // We only need to know if at least one exists
             };
 
-            var result = _libraryManager.GetItemsResult(query);
-            return result.TotalRecordCount > 0;
+            return _libraryManager.GetCount(query) > 0;
         }
         catch (Exception ex)
         {
