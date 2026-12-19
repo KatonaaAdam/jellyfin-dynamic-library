@@ -125,6 +125,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string StremioCatalogUrl { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Gets or sets the Stremio addon used for search, so titles outside the catalog can be found and played.
+    /// Empty = search the catalog addon itself. Only used when CatalogProvider is StremioAddon.
+    /// </summary>
+    public string StremioSearchUrl { get; set; } = "https://v3-cinemeta.strem.io";
+
     // ==================== Direct API Settings (when CatalogProvider=Direct) ====================
 
     /// <summary>
@@ -399,4 +405,10 @@ public class PluginConfiguration : BasePluginConfiguration
     /// For movies: creates .strm if movie has now been released.
     /// </summary>
     public bool CheckForUpdatesOnView { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether the scheduled task copies the Stremio addon's catalogs into
+    /// <see cref="PersistentLibraryPath"/>, so they can be browsed as normal Jellyfin libraries.
+    /// </summary>
+    public bool EnableCatalogSync { get; set; } = false;
 }

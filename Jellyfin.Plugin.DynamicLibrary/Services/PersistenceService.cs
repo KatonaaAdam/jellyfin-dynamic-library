@@ -151,7 +151,7 @@ public class PersistenceService
         var providerId = GetProviderIdTag(series);
         var isAnime = DynamicLibraryService.IsAnime(series);
 
-        var subFolder = isAnime ? "anime" : "tv";
+        var subFolder = SeriesSubFolder(isAnime);
         var folderName = $"{title} ({year}) {providerId}";
         var seriesPath = Path.Combine(Config.PersistentLibraryPath, subFolder, folderName);
 
@@ -341,6 +341,10 @@ public class PersistenceService
         }
     }
 
+    // Anime only gets its own folder when the user made one (and a library for it)
+    private string SeriesSubFolder(bool isAnime) =>
+        isAnime && Directory.Exists(Path.Combine(Config.PersistentLibraryPath, "anime")) ? "anime" : "tv";
+
     /// <summary>
     /// Get the folder path for a persisted series.
     /// </summary>
@@ -351,7 +355,7 @@ public class PersistenceService
         var providerId = GetProviderIdTag(series);
         var isAnime = DynamicLibraryService.IsAnime(series);
 
-        var subFolder = isAnime ? "anime" : "tv";
+        var subFolder = SeriesSubFolder(isAnime);
         var folderName = $"{title} ({year}) {providerId}";
         return Path.Combine(Config.PersistentLibraryPath, subFolder, folderName);
     }

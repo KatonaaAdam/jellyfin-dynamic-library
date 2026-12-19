@@ -59,8 +59,31 @@
                 <ul style="margin: 0.5em 0 0 1.5em; padding: 0;">
                   <li><strong>Cinemeta (free):</strong> https://v3-cinemeta.strem.io</li>
                   <li><strong>AIOMetadata:</strong> Your configured addon URL</li>
+                  <li><strong>StremHU Catalog:</strong> https://catalog.stremhu.app/api/&lt;your key&gt;</li>
                 </ul>
                 This is separate from the AIOStreams URL used for streaming.
+              </div>
+            </div>
+
+            <div class="inputContainer">
+              <label class="inputLabel inputLabelUnfocused" for="txtStremioSearchUrl">Search Addon URL:</label>
+              <input is="emby-input" type="text" id="txtStremioSearchUrl" class="emby-input" placeholder="https://v3-cinemeta.strem.io" />
+              <div class="fieldDescription">
+                Addon used by Jellyfin's search, so titles that are not in the catalog can be found and played
+                through the stream provider. Leave empty to search the Addon URL above instead
+                (StremHU Catalog cannot search).
+              </div>
+            </div>
+
+            <div class="checkboxContainer checkboxContainer-withDescription">
+              <label>
+                <input is="emby-checkbox" type="checkbox" id="chkEnableCatalogSync" />
+                <span>Sync the addon's catalogs into the library</span>
+              </label>
+              <div class="fieldDescription">
+                Copies every catalog to the Library Path under Persistence Settings, adds new titles and removes
+                titles that left the catalog. Runs every 6 hours; start it by hand or change the schedule under
+                Dashboard &gt; Scheduled Tasks &gt; Dynamic Library: Catalog Sync.
               </div>
             </div>
 
@@ -556,6 +579,7 @@
         const txtTvdbApiKey = document.querySelector('#txtTvdbApiKey');
         const txtTmdbApiKey = document.querySelector('#txtTmdbApiKey');
         const txtStremioCatalogUrl = document.querySelector('#txtStremioCatalogUrl');
+        const txtStremioSearchUrl = document.querySelector('#txtStremioSearchUrl');
         const txtEmbedarrUrl = document.querySelector('#txtEmbedarrUrl');
         const txtEmbedarrApiKey = document.querySelector('#txtEmbedarrApiKey');
         const chkCreateMediaOnView = document.querySelector('#chkCreateMediaOnView');
@@ -588,6 +612,7 @@
 
         // Cache DOM elements - persistence settings
         const chkEnablePersistence = document.querySelector('#chkEnablePersistence');
+        const chkEnableCatalogSync = document.querySelector('#chkEnableCatalogSync');
         const txtPersistentLibraryPath = document.querySelector('#txtPersistentLibraryPath');
         const chkTriggerLibraryScan = document.querySelector('#chkTriggerLibraryScan');
         const chkCreateUnreleasedMedia = document.querySelector('#chkCreateUnreleasedMedia');
@@ -642,8 +667,9 @@
         }
 
         function updatePersistenceSettingsVisibility() {
-          persistenceSettingsContainer.style.display = chkEnablePersistence.checked ? 'block' : 'none';
-          if (chkEnablePersistence.checked) {
+          const needsPath = chkEnablePersistence.checked || chkEnableCatalogSync.checked;
+          persistenceSettingsContainer.style.display = needsPath ? 'block' : 'none';
+          if (needsPath) {
             updateLibraryPaths();
           }
         }
@@ -718,6 +744,7 @@
 
             // Persistence settings
             chkEnablePersistence.checked = config.EnablePersistence ?? false;
+            chkEnableCatalogSync.checked = config.EnableCatalogSync ?? false;
             txtPersistentLibraryPath.value = config.PersistentLibraryPath || '/dynamic-library';
             chkTriggerLibraryScan.checked = config.TriggerLibraryScan ?? true;
             chkCreateUnreleasedMedia.checked = config.CreateUnreleasedMedia ?? false;
@@ -725,6 +752,7 @@
 
             // Stremio Catalog settings
             txtStremioCatalogUrl.value = config.StremioCatalogUrl || '';
+            txtStremioSearchUrl.value = config.StremioSearchUrl ?? '';
 
             // Select dropdowns - use helper to handle custom element timing
             // Enum values come as strings from C# JSON serialization
@@ -796,6 +824,7 @@
 
             // Persistence settings
             config.EnablePersistence = chkEnablePersistence.checked;
+            config.EnableCatalogSync = chkEnableCatalogSync.checked;
             config.PersistentLibraryPath = txtPersistentLibraryPath.value.trim() || '/dynamic-library';
             config.TriggerLibraryScan = chkTriggerLibraryScan.checked;
             config.CreateUnreleasedMedia = chkCreateUnreleasedMedia.checked;
@@ -807,6 +836,7 @@
               stremioUrl = stremioUrl.slice(0, -'/manifest.json'.length);
             }
             config.StremioCatalogUrl = stremioUrl;
+            config.StremioSearchUrl = txtStremioSearchUrl.value.trim();
 
             // Select dropdowns - enum values are serialized as strings
             config.CatalogProvider = selCatalogProvider.value;
@@ -837,6 +867,7 @@
         chkEnableAnimeAudioVersions.addEventListener('change', updateAnimeAudioTracksVisibility);
         chkEnableSubtitles.addEventListener('change', updateSubtitleSettingsVisibility);
         chkEnablePersistence.addEventListener('change', updatePersistenceSettingsVisibility);
+        chkEnableCatalogSync.addEventListener('change', updatePersistenceSettingsVisibility);
         txtPersistentLibraryPath.addEventListener('input', updateLibraryPaths);
 
         // Load config when page is shown (works with Jellyfin's SPA navigation)

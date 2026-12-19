@@ -34,6 +34,8 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
     private readonly ITvdbClient _tvdbClient;
     private readonly SubtitleService _subtitleService;
     private readonly ILibraryManager _libraryManager;
+    private readonly StreamPreparationService _preparation;
+    private readonly LibraryImportService _import;
     private readonly ILogger<PlaybackInfoFilter> _logger;
 
     private static readonly HashSet<string> PlaybackInfoActions = new(StringComparer.OrdinalIgnoreCase)
@@ -52,6 +54,8 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
         ITvdbClient tvdbClient,
         SubtitleService subtitleService,
         ILibraryManager libraryManager,
+        StreamPreparationService preparation,
+        LibraryImportService import,
         ILogger<PlaybackInfoFilter> logger)
     {
         _itemCache = itemCache;
@@ -63,6 +67,8 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
         _tvdbClient = tvdbClient;
         _subtitleService = subtitleService;
         _libraryManager = libraryManager;
+        _preparation = preparation;
+        _import = import;
         _logger = logger;
     }
 
@@ -110,6 +116,8 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
                 _itemCache.StoreItemStreamUrl(itemId, aioStreamUrl);
 
                 var response = await BuildAIOStreamsDirectResponseAsync(itemId, aioStreamUrl, selectedMediaSourceId, context.HttpContext.RequestAborted);
+                var preparedItem = _libraryManager.GetItemById(itemId) ?? _import.FindLibraryItem(_itemCache.GetItem(itemId));
+                response = await _preparation.PrepareAsync(context, preparedItem, response);
                 context.Result = new OkObjectResult(response);
                 return;
             }
@@ -117,6 +125,14 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
 
         // Check if this is a dynamic item in cache
         var cachedItem = _itemCache.GetItem(itemId);
+
+        // A search result that is in the library by now plays as the library item (codec check, conversion)
+        if (cachedItem != null && SearchResultFactory.IsDynamicItem(cachedItem) && _import.FindLibraryItem(cachedItem) is { } libraryTwin)
+        {
+            _logger.LogInformation("[DynamicLibrary] Playing {Name} as library item {Id}", cachedItem.Name, libraryTwin.Id);
+            itemId = libraryTwin.Id;
+            cachedItem = null;
+        }
 
         // If not in cache, check if it's a persisted DynamicLibrary item
         if (cachedItem == null)
@@ -165,10 +181,11 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
                     // Check if we should skip unreleased content
                     if (!Config.ShowUnreleasedStreams)
                     {
+                        // Most synced episodes have no air date; only a known future date means unreleased
                         var premiereDate = libraryItem.PremiereDate;
-                        if (premiereDate == null || premiereDate > DateTime.UtcNow)
+                        if (premiereDate > DateTime.UtcNow)
                         {
-                            _logger.LogDebug("[DynamicLibrary] Skipping stream for unreleased persisted content: {Name} (Premiere: {Date})",
+                            _logger.LogInformation("[DynamicLibrary] Skipping stream for unreleased persisted content: {Name} (Premiere: {Date})",
                                 libraryItem.Name, premiereDate?.ToString("yyyy-MM-dd") ?? "unknown");
                             // Return empty response instead of falling through to ffprobe on dynamiclibrary:// URL
                             context.Result = new OkObjectResult(new PlaybackInfoResponse
@@ -201,6 +218,7 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
                                 _itemCache.StoreItemStreamUrl(itemId, firstSource.Path);
                             }
 
+                            aioResponse = await _preparation.PrepareAsync(context, libraryItem, aioResponse);
                             context.Result = new OkObjectResult(aioResponse);
                             return;
                         }
@@ -318,7 +336,7 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
         if (!config.ShowUnreleasedStreams)
         {
             var premiereDate = cachedItem.PremiereDate;
-            if (premiereDate == null || premiereDate > DateTime.UtcNow)
+            if (premiereDate > DateTime.UtcNow)
             {
                 _logger.LogDebug("[DynamicLibrary] Skipping stream for unreleased dynamic content: {Name} (Premiere: {Date})",
                     cachedItem.Name, premiereDate?.ToString("yyyy-MM-dd") ?? "unknown");

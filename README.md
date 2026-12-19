@@ -1,5 +1,7 @@
 # Jellyfin Dynamic Library Plugin
 
+> **This fork** targets Jellyfin 10.11.x and adds catalog sync for StremHU Catalog. Setup (Hungarian): [STREMHU.md](STREMHU.md)
+
 A Jellyfin plugin that creates an "infinite library" by displaying content from TVDB, TMDB, or Stremio addons even when media files don't exist locally. Search results appear as virtual items that can be browsed for metadata or streamed via configurable providers.
 
 ## Prerequisites

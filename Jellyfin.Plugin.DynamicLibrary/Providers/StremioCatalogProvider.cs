@@ -19,6 +19,13 @@ public class StremioCatalogProvider : ICatalogProvider
     // Cache key prefixes
     private const string SearchCachePrefix = "stremio:catalog:search:";
     private const string MetaCachePrefix = "stremio:meta:";
+    private const string ManifestCachePrefix = "stremio:manifest:";
+
+    // Used for items whose own addon (like StremHU Catalog) offers catalogs but no metadata
+    private const string FallbackMetaUrl = "https://v3-cinemeta.strem.io";
+
+    // Upper bound on pages per catalog, in case an addon never stops paging
+    private const int MaxCatalogPages = 500;
 
     public StremioCatalogProvider(
         IHttpClientFactory httpClientFactory,
@@ -41,10 +48,15 @@ public class StremioCatalogProvider : ICatalogProvider
     /// <inheritdoc />
     public bool IsConfigured => !string.IsNullOrEmpty(GetBaseUrl());
 
-    private string GetBaseUrl()
+    private string GetBaseUrl() => NormalizeUrl(Config.StremioCatalogUrl);
+
+    // Search may come from another addon, because browse-only addons (like StremHU Catalog) cannot search
+    private string GetSearchBaseUrl() =>
+        string.IsNullOrWhiteSpace(Config.StremioSearchUrl) ? GetBaseUrl() : NormalizeUrl(Config.StremioSearchUrl);
+
+    private static string NormalizeUrl(string? url)
     {
-        var url = Config.StremioCatalogUrl ?? string.Empty;
-        url = url.TrimEnd('/');
+        url = (url ?? string.Empty).Trim().TrimEnd('/');
 
         // Strip manifest.json if present (Stremio addon URLs often include this)
         if (url.EndsWith("/manifest.json", StringComparison.OrdinalIgnoreCase))
@@ -100,7 +112,86 @@ public class StremioCatalogProvider : ICatalogProvider
         return await GetMetaAsync("series", id, cancellationToken);
     }
 
+    /// <summary>
+    /// Downloads the addon manifest. Throws when the addon is unreachable or rejects the URL.
+    /// </summary>
+    public Task<StremioManifest> GetManifestAsync(CancellationToken cancellationToken = default)
+        => GetManifestAsync(GetBaseUrl(), cancellationToken);
+
+    private async Task<StremioManifest> GetManifestAsync(string baseUrl, CancellationToken cancellationToken)
+    {
+        var client = CreateClient();
+        using var response = await client.GetAsync($"{baseUrl}/manifest.json", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<StremioManifest>(cancellationToken)
+            ?? throw new InvalidDataException("The addon returned an empty manifest.");
+    }
+
+    /// <summary>
+    /// Lists every item of a catalog, following "skip" paging when the addon supports it.
+    /// Throws on any failed page, so callers never mistake a partial list for a full one.
+    /// </summary>
+    public async Task<IReadOnlyList<CatalogItem>> BrowseCatalogAsync(
+        StremioManifestCatalog catalog,
+        CancellationToken cancellationToken = default)
+    {
+        var client = CreateClient();
+        var baseUrl = $"{GetBaseUrl()}/catalog/{Uri.EscapeDataString(catalog.Type)}/{Uri.EscapeDataString(catalog.Id)}";
+        var items = new List<CatalogItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var skip = 0;
+
+        for (var page = 0; page < MaxCatalogPages; page++)
+        {
+            var url = skip == 0 ? $"{baseUrl}.json" : $"{baseUrl}/skip={skip}.json";
+            using var response = await client.GetAsync(url, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            var body = await response.Content.ReadFromJsonAsync<StremioCatalogResponse>(cancellationToken);
+            var metas = body?.Metas ?? new List<StremioMetaPreview>();
+
+            var fresh = metas.Where(m => !string.IsNullOrEmpty(m.Id) && seen.Add(m.Id)).ToList();
+            items.AddRange(fresh.Select(m => ConvertMetaPreviewToCatalogItem(m, catalog.Type)));
+
+            // "No new items" also covers addons that ignore "skip" and repeat the first page
+            if (fresh.Count == 0 || !catalog.Supports("skip"))
+            {
+                return items;
+            }
+
+            skip += metas.Count;
+        }
+
+        throw new InvalidDataException($"Catalog '{catalog.Id}' did not end after {MaxCatalogPages} pages.");
+    }
+
     // ==================== Internal Methods ====================
+
+    /// <summary>
+    /// Gets the manifest through the cache, or null when it cannot be read.
+    /// </summary>
+    private Task<StremioManifest?> TryGetCachedManifestAsync(CancellationToken cancellationToken)
+        => TryGetCachedManifestAsync(GetBaseUrl(), cancellationToken);
+
+    private async Task<StremioManifest?> TryGetCachedManifestAsync(string baseUrl, CancellationToken cancellationToken)
+    {
+        var cacheKey = ManifestCachePrefix + baseUrl;
+        if (_cache.TryGetValue<StremioManifest>(cacheKey, out var cached) && cached != null)
+        {
+            return cached;
+        }
+
+        try
+        {
+            var manifest = await GetManifestAsync(baseUrl, cancellationToken);
+            _cache.Set(cacheKey, manifest, CacheDuration);
+            return manifest;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("[StremioCatalog] Could not read addon manifest: {Error}", ex.Message);
+            return null;
+        }
+    }
 
     private async Task<IReadOnlyList<CatalogItem>> SearchCatalogAsync(
         string type,
@@ -108,14 +199,15 @@ public class StremioCatalogProvider : ICatalogProvider
         int maxResults,
         CancellationToken cancellationToken)
     {
-        if (!IsConfigured)
+        var baseUrl = GetSearchBaseUrl();
+        if (string.IsNullOrEmpty(baseUrl))
         {
             _logger.LogDebug("[StremioCatalog] Not configured, skipping search");
             return Array.Empty<CatalogItem>();
         }
 
         // Check cache first
-        var cacheKey = $"{SearchCachePrefix}{type}:{query.ToLowerInvariant()}";
+        var cacheKey = $"{SearchCachePrefix}{baseUrl}:{type}:{query.ToLowerInvariant()}";
         if (_cache.TryGetValue<IReadOnlyList<CatalogItem>>(cacheKey, out var cachedResults) && cachedResults != null)
         {
             _logger.LogDebug("[StremioCatalog] Cache hit for {Type} search: {Query} ({Count} results)",
@@ -123,17 +215,32 @@ public class StremioCatalogProvider : ICatalogProvider
             return cachedResults.Take(maxResults).ToList();
         }
 
+        // Browse-only addons have no search catalog. Their items are found by Jellyfin's own
+        // search once the catalog sync has added them to the library.
+        var searchCatalogId = "search";
+        var manifest = await TryGetCachedManifestAsync(baseUrl, cancellationToken);
+        if (manifest != null)
+        {
+            var searchable = manifest.Catalogs.Where(c => c.Type == type && c.Supports("search")).ToList();
+            if (searchable.Count == 0)
+            {
+                _logger.LogDebug("[StremioCatalog] Addon has no search for {Type}", type);
+                return Array.Empty<CatalogItem>();
+            }
+
+            searchCatalogId = (searchable.FirstOrDefault(c => c.Id == "search") ?? searchable[0]).Id;
+        }
+
         try
         {
             var client = CreateClient();
-            var baseUrl = GetBaseUrl();
             var encodedQuery = Uri.EscapeDataString(query);
 
             // Stremio catalog search format: /catalog/{type}/search/search={query}.json
-            // The "search" catalog ID is used by AIOMetadata, Cinemeta, and other Stremio addons
-            var url = $"{baseUrl}/catalog/{type}/search/search={encodedQuery}.json";
+            var url = $"{baseUrl}/catalog/{type}/{Uri.EscapeDataString(searchCatalogId)}/search={encodedQuery}.json";
 
-            _logger.LogDebug("[StremioCatalog] Searching: {Url}", url);
+            // The base URL may contain the user's addon key, so it is not logged
+            _logger.LogDebug("[StremioCatalog] Searching {Type} catalog {Catalog}: {Query}", type, searchCatalogId, query);
 
             var response = await client.GetAsync(url, cancellationToken);
 
@@ -189,10 +296,16 @@ public class StremioCatalogProvider : ICatalogProvider
             var client = CreateClient();
             var baseUrl = GetBaseUrl();
 
+            var manifest = await TryGetCachedManifestAsync(cancellationToken);
+            if (manifest != null && !manifest.HasResource("meta") && id.StartsWith("tt", StringComparison.Ordinal))
+            {
+                baseUrl = FallbackMetaUrl;
+            }
+
             // Stremio meta format: /meta/{type}/{id}.json
             var url = $"{baseUrl}/meta/{type}/{id}.json";
 
-            _logger.LogDebug("[StremioCatalog] Fetching meta: {Url}", url);
+            _logger.LogDebug("[StremioCatalog] Fetching meta for {Type}: {Id}", type, id);
 
             var response = await client.GetAsync(url, cancellationToken);
 

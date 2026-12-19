@@ -1,6 +1,7 @@
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.DynamicLibrary.Extensions;
 using Jellyfin.Plugin.DynamicLibrary.Services;
+using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Dto;
@@ -15,15 +16,21 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
 {
     private readonly DynamicLibraryService _dynamicLibraryService;
     private readonly ILibraryManager _libraryManager;
+    private readonly IDtoService _dtoService;
+    private readonly IUserManager _userManager;
     private readonly ILogger<SearchActionFilter> _logger;
 
     public SearchActionFilter(
         DynamicLibraryService dynamicLibraryService,
         ILibraryManager libraryManager,
+        IDtoService dtoService,
+        IUserManager userManager,
         ILogger<SearchActionFilter> logger)
     {
         _dynamicLibraryService = dynamicLibraryService;
         _libraryManager = libraryManager;
+        _dtoService = dtoService;
+        _userManager = userManager;
         _logger = logger;
     }
 
@@ -90,7 +97,9 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
                 requestedTypes,
                 context.HttpContext.RequestAborted);
 
-            if (dynamicResults.Count == 0)
+            // Library items found by another title (e.g. English search, Hungarian library title)
+            var libraryResults = GetLibraryMatches(context, searchTerm, requestedTypes, originalResults.Items);
+            if (dynamicResults.Count == 0 && libraryResults.Count == 0)
             {
                 return;
             }
@@ -168,7 +177,7 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
                 return true;
             }).ToList();
 
-            if (filteredDynamicResults.Count == 0)
+            if (filteredDynamicResults.Count == 0 && libraryResults.Count == 0)
             {
                 _logger.LogDebug("All dynamic results were duplicates of existing items");
                 return;
@@ -176,6 +185,7 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
 
             // Merge results: original items first, then dynamic items
             var mergedItems = originalResults.Items.ToList();
+            mergedItems.AddRange(libraryResults);
             mergedItems.AddRange(filteredDynamicResults);
 
             // Apply pagination to merged results
@@ -183,9 +193,10 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
             var pagedItems = mergedItems.Skip(startIndex).Take(limit).ToArray();
 
             _logger.LogInformation(
-                "Search for '{Query}' merged {OriginalCount} original + {DynamicCount} dynamic results (total: {Total})",
+                "Search for '{Query}' merged {OriginalCount} original + {LibraryCount} library + {DynamicCount} dynamic results (total: {Total})",
                 searchTerm,
                 originalResults.Items.Count,
+                libraryResults.Count,
                 filteredDynamicResults.Count,
                 totalCount);
 
@@ -206,6 +217,30 @@ public class SearchActionFilter : IAsyncActionFilter, IOrderedFilter
     /// <summary>
     /// Check if an item with the given provider ID exists in Jellyfin's library.
     /// </summary>
+    private List<BaseItemDto> GetLibraryMatches(
+        ActionExecutingContext context,
+        string searchTerm,
+        HashSet<BaseItemKind> requestedTypes,
+        IReadOnlyCollection<BaseItemDto> originalItems)
+    {
+        var shown = originalItems.Select(i => i.Id).ToHashSet();
+        var user = context.TryGetUserId(out var userId) ? _userManager.GetUserById(userId) : null;
+        var options = new DtoOptions(true);
+        var results = new List<BaseItemDto>();
+        foreach (var imdbId in _dynamicLibraryService.GetLibraryMatches(searchTerm, requestedTypes).Distinct())
+        {
+            var items = _libraryManager.GetItemList(new InternalItemsQuery(user)
+            {
+                IncludeItemTypes = requestedTypes.ToArray(),
+                HasAnyProviderId = new Dictionary<string, string> { ["Imdb"] = imdbId },
+                Recursive = true
+            });
+            results.AddRange(items.Where(i => shown.Add(i.Id)).Select(i => _dtoService.GetBaseItemDto(i, options, user)));
+        }
+
+        return results;
+    }
+
     private bool ItemExistsInLibrary(string providerName, string providerId)
     {
         try

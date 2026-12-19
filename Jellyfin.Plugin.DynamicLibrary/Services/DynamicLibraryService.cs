@@ -114,7 +114,7 @@ public class DynamicLibraryService
         }
 
         // Use case-insensitive cache key that includes provider
-        var cacheKey = $"search:{provider.ProviderName}:{query.ToLowerInvariant()}:{string.Join(",", requestedTypes.Order())}";
+        var cacheKey = SearchCacheKey(provider, query, requestedTypes);
 
         // Check cache first
         if (_cache.TryGetValue<List<BaseItemDto>>(cacheKey, out var cachedResults) && cachedResults != null)
@@ -141,27 +141,27 @@ public class DynamicLibraryService
 
         var catalogResults = (await Task.WhenAll(tasks)).SelectMany(r => r).ToList();
 
-        // Get existing provider IDs to filter out items already in library
-        var existingImdbIds = GetExistingProviderIds("Imdb", null);
-        var existingTmdbIds = GetExistingProviderIds("Tmdb", typeof(MediaBrowser.Controller.Entities.Movies.Movie));
-        var existingTvdbIds = GetExistingProviderIds("Tvdb", typeof(MediaBrowser.Controller.Entities.TV.Series));
+        // Look up only the found IDs (indexed) instead of loading the whole library per search
+        var movieOrSeries = new[] { BaseItemKind.Movie, BaseItemKind.Series };
 
         // Convert CatalogItems to BaseItemDtos, filtering out existing items
         var results = new List<BaseItemDto>();
+        var libraryMatches = new List<string>();
         foreach (var item in catalogResults)
         {
-            // Skip if already in library
-            if (!string.IsNullOrEmpty(item.ImdbId) && existingImdbIds.Contains(item.ImdbId))
+            // Skip if already in library; the search filter shows the library item instead
+            if (!string.IsNullOrEmpty(item.ImdbId) && IsInLibrary("Imdb", item.ImdbId, movieOrSeries))
             {
                 _logger.LogDebug("[DynamicLibrary] Skipping '{Name}' (IMDB:{Id}) - already in library", item.Name, item.ImdbId);
+                libraryMatches.Add(item.ImdbId);
                 continue;
             }
-            if (!string.IsNullOrEmpty(item.TmdbId) && existingTmdbIds.Contains(item.TmdbId))
+            if (!string.IsNullOrEmpty(item.TmdbId) && IsInLibrary("Tmdb", item.TmdbId, new[] { BaseItemKind.Movie }))
             {
                 _logger.LogDebug("[DynamicLibrary] Skipping '{Name}' (TMDB:{Id}) - already in library", item.Name, item.TmdbId);
                 continue;
             }
-            if (!string.IsNullOrEmpty(item.TvdbId) && existingTvdbIds.Contains(item.TvdbId))
+            if (!string.IsNullOrEmpty(item.TvdbId) && IsInLibrary("Tvdb", item.TvdbId, new[] { BaseItemKind.Series }))
             {
                 _logger.LogDebug("[DynamicLibrary] Skipping '{Name}' (TVDB:{Id}) - already in library", item.Name, item.TvdbId);
                 continue;
@@ -174,10 +174,23 @@ public class DynamicLibraryService
         // Cache results
         var cacheDuration = TimeSpan.FromMinutes(config.CacheTtlMinutes);
         _cache.Set(cacheKey, results, cacheDuration);
+        _cache.Set(cacheKey + ":library", (IReadOnlyList<string>)libraryMatches, cacheDuration);
 
         _logger.LogDebug("[DynamicLibrary] Search for '{Query}' returned {Count} results", query, results.Count);
         return results;
     }
+
+    /// <summary>
+    /// IMDb IDs that the last <see cref="SearchAsync"/> for this query found but left out because
+    /// they are already in the library (possibly under another title).
+    /// </summary>
+    public IReadOnlyList<string> GetLibraryMatches(string query, HashSet<BaseItemKind> requestedTypes) =>
+        _cache.TryGetValue<IReadOnlyList<string>>(SearchCacheKey(GetCatalogProvider(), query, requestedTypes) + ":library", out var ids) && ids != null
+            ? ids
+            : Array.Empty<string>();
+
+    private static string SearchCacheKey(ICatalogProvider provider, string query, HashSet<BaseItemKind> requestedTypes) =>
+        $"search:{provider.ProviderName}:{query.ToLowerInvariant()}:{string.Join(",", requestedTypes.Order())}";
 
     /// <summary>
     /// Legacy search method for backwards compatibility - uses Direct provider explicitly.
@@ -291,6 +304,25 @@ public class DynamicLibraryService
     /// </summary>
     /// <param name="providerName">The provider name (Imdb, Tmdb, Tvdb)</param>
     /// <param name="itemType">The item type to filter by, or null for both movies and series</param>
+    private bool IsInLibrary(string providerName, string providerId, BaseItemKind[] kinds)
+    {
+        try
+        {
+            return _libraryManager.GetCount(new InternalItemsQuery
+            {
+                IncludeItemTypes = kinds,
+                Recursive = true,
+                HasAnyProviderId = new Dictionary<string, string> { [providerName] = providerId },
+                Limit = 1
+            }) > 0;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[DynamicLibrary] Library lookup failed for {Provider} {Id}", providerName, providerId);
+            return false;
+        }
+    }
+
     private HashSet<string> GetExistingProviderIds(string providerName, Type? itemType)
     {
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

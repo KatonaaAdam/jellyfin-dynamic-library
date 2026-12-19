@@ -15,6 +15,9 @@ public static partial class SubtitleConverter
     [GeneratedRegex(@"(\d{2}:\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}\.\d{3})[^\n]*\n([\s\S]*?)(?=\n\n|\n*$)", RegexOptions.Compiled)]
     private static partial Regex VttCueRegex();
 
+    [GeneratedRegex(@"\{\\[^}]*\}")]
+    private static partial Regex AssOverrideTagRegex();
+
     /// <summary>
     /// Convert SRT subtitle content to WebVTT format.
     /// </summary>
@@ -44,6 +47,11 @@ public static partial class SubtitleConverter
 
         // Normalize line endings
         converted = converted.Replace("\r\n", "\n").Replace("\r", "\n");
+
+        // SRTs converted from ASS keep override tags such as {\pos(640,345)\b1}, which
+        // players would show as text. Drop them and turn ASS line breaks into real ones.
+        converted = AssOverrideTagRegex().Replace(converted, string.Empty)
+            .Replace("\\N", "\n").Replace("\\n", "\n").Replace("\\h", " ");
 
         // Remove sequence numbers at the start of subtitle blocks
         // SRT format: "1\n00:00:00,000 --> 00:00:01,000\nText"

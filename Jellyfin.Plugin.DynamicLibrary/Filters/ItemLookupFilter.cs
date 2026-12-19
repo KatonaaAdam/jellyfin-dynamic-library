@@ -3,6 +3,8 @@ using Jellyfin.Plugin.DynamicLibrary.Api;
 using Jellyfin.Plugin.DynamicLibrary.Configuration;
 using Jellyfin.Plugin.DynamicLibrary.Models;
 using Jellyfin.Plugin.DynamicLibrary.Services;
+using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using Jellyfin.Database.Implementations.Entities;
@@ -32,6 +34,8 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
     private readonly ILibraryManager _libraryManager;
     private readonly IUserDataManager _userDataManager;
     private readonly IUserManager _userManager;
+    private readonly LibraryImportService _import;
+    private readonly IDtoService _dtoService;
     private readonly ILogger<ItemLookupFilter> _logger;
 
     // Action names that look up individual items
@@ -61,6 +65,8 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
         ILibraryManager libraryManager,
         IUserDataManager userDataManager,
         IUserManager userManager,
+        LibraryImportService import,
+        IDtoService dtoService,
         ILogger<ItemLookupFilter> logger)
     {
         _itemCache = itemCache;
@@ -71,6 +77,8 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
         _libraryManager = libraryManager;
         _userDataManager = userDataManager;
         _userManager = userManager;
+        _import = import;
+        _dtoService = dtoService;
         _logger = logger;
     }
 
@@ -367,6 +375,15 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
                                     config?.StreamProvider == StreamProvider.Embedarr;
         var shouldTriggerPersistence = config?.EnablePersistence == true;
 
+        // Titles opened from search become library items, so Jellyfin can check codecs and convert audio
+        var importToLibrary = (config?.EnablePersistence == true || config?.EnableCatalogSync == true)
+            && cachedItem.Type is BaseItemKind.Movie or BaseItemKind.Series;
+        if (importToLibrary && _import.FindLibraryItem(cachedItem) is { } known)
+        {
+            ReturnLibraryItem(context, known, userId);
+            return;
+        }
+
         if (cachedItem.Type == BaseItemKind.Movie)
         {
             cachedItem = await _searchResultFactory.EnrichMovieDtoAsync(cachedItem, context.HttpContext.RequestAborted);
@@ -375,9 +392,17 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
             {
                 _ = TriggerEmbedarrAsync(cachedItem);
             }
-            // Trigger persistence in background (fire-and-forget) to create .strm files - if enabled
-            if (shouldTriggerPersistence)
+            if (importToLibrary)
             {
+                if (await _import.ImportAsync(cachedItem, context.HttpContext.RequestAborted) is { } imported)
+                {
+                    ReturnLibraryItem(context, imported, userId);
+                    return;
+                }
+            }
+            else if (shouldTriggerPersistence)
+            {
+                // Trigger persistence in background (fire-and-forget) to create .strm files
                 _ = TriggerPersistenceAsync(cachedItem);
             }
         }
@@ -389,9 +414,17 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
             {
                 _ = TriggerEmbedarrAsync(cachedItem);
             }
-            // Trigger persistence in background (fire-and-forget) to create .strm files - if enabled
-            if (shouldTriggerPersistence)
+            if (importToLibrary)
             {
+                if (await _import.ImportAsync(cachedItem, context.HttpContext.RequestAborted) is { } imported)
+                {
+                    ReturnLibraryItem(context, imported, userId);
+                    return;
+                }
+            }
+            else if (shouldTriggerPersistence)
+            {
+                // Trigger persistence in background (fire-and-forget) to create .strm files
                 _ = TriggerPersistenceAsync(cachedItem);
             }
             // Check for new episodes in already-persisted series (fire-and-forget)
@@ -441,6 +474,12 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
 
         // Return our cached item directly
         context.Result = new OkObjectResult(cachedItem);
+    }
+
+    private void ReturnLibraryItem(ActionExecutingContext context, BaseItem item, Guid? userId)
+    {
+        var user = userId.HasValue ? _userManager.GetUserById(userId.Value) : null;
+        context.Result = new OkObjectResult(_dtoService.GetBaseItemDto(item, new DtoOptions(true), user));
     }
 
     /// <summary>

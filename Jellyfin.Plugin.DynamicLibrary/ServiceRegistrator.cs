@@ -44,6 +44,9 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<DynamicLibraryService>();
         services.AddSingleton<SubtitleService>();
         services.AddSingleton<PersistenceService>();
+        services.AddSingleton<CatalogSyncService>();
+        services.AddSingleton<StreamPreparationService>();
+        services.AddSingleton<LibraryImportService>();
 
         // Register filters
         services.AddSingleton<RequestLoggerFilter>();
@@ -73,5 +76,6 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         // Register scheduled tasks
         services.AddSingleton<IScheduledTask, CacheCleanupTask>();
         services.AddSingleton<IScheduledTask, ApiHealthCheckTask>();
+        services.AddSingleton<IScheduledTask, CatalogSyncTask>();
     }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -63,6 +64,101 @@ public class StringOrArrayConverter : JsonConverter<List<string>?>
 }
 
 /// <summary>
+/// Reads a string field that some addons send as a JSON number (imdbRating, releaseInfo, runtime).
+/// </summary>
+public class FlexibleStringConverter : JsonConverter<string?>
+{
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.String:
+                return reader.GetString();
+            case JsonTokenType.Number:
+                return reader.GetDouble().ToString(CultureInfo.InvariantCulture);
+            default:
+                reader.Skip();
+                return null;
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+        => writer.WriteStringValue(value);
+}
+
+/// <summary>
+/// Addon manifest from /manifest.json. Only the parts needed to browse catalogs.
+/// </summary>
+public class StremioManifest
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("version")]
+    public string? Version { get; set; }
+
+    [JsonPropertyName("catalogs")]
+    public List<StremioManifestCatalog> Catalogs { get; set; } = new();
+
+    /// <summary>
+    /// Resources are either plain strings or objects with a "name" property.
+    /// </summary>
+    [JsonPropertyName("resources")]
+    public List<JsonElement> Resources { get; set; } = new();
+
+    public bool HasResource(string name) => Resources.Any(r =>
+        (r.ValueKind == JsonValueKind.String && r.GetString() == name)
+        || (r.ValueKind == JsonValueKind.Object
+            && r.TryGetProperty("name", out var n)
+            && n.ValueKind == JsonValueKind.String
+            && n.GetString() == name));
+}
+
+/// <summary>
+/// One catalog declared in an addon manifest.
+/// </summary>
+public class StremioManifestCatalog
+{
+    [JsonPropertyName("type")]
+    public string Type { get; set; } = string.Empty;
+
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("extra")]
+    public List<StremioManifestExtra>? Extra { get; set; }
+
+    /// <summary>
+    /// Legacy short notation for <see cref="Extra"/>.
+    /// </summary>
+    [JsonPropertyName("extraSupported")]
+    public List<string>? ExtraSupported { get; set; }
+
+    [JsonPropertyName("extraRequired")]
+    public List<string>? ExtraRequired { get; set; }
+
+    /// <summary>
+    /// Catalogs with a mandatory extra (typically search) cannot be listed as a whole.
+    /// </summary>
+    public bool IsBrowsable => Extra?.Any(e => e.IsRequired) != true && !(ExtraRequired?.Count > 0);
+
+    public bool Supports(string extra) =>
+        Extra?.Any(e => e.Name == extra) == true || ExtraSupported?.Contains(extra) == true;
+}
+
+public class StremioManifestExtra
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("isRequired")]
+    public bool IsRequired { get; set; }
+}
+
+/// <summary>
 /// Stremio catalog response from /catalog/{type}/{id}.json or /catalog/{type}/{id}/search={query}.json.
 /// </summary>
 public class StremioCatalogResponse
@@ -123,12 +219,14 @@ public class StremioMetaPreview
     /// Release year or year range (e.g., "2019" or "2019-2023").
     /// </summary>
     [JsonPropertyName("releaseInfo")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? ReleaseInfo { get; set; }
 
     /// <summary>
     /// IMDB rating as string (e.g., "8.5").
     /// </summary>
     [JsonPropertyName("imdbRating")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? ImdbRating { get; set; }
 
     /// <summary>
@@ -141,6 +239,7 @@ public class StremioMetaPreview
     /// Runtime string (e.g., "2h 28min").
     /// </summary>
     [JsonPropertyName("runtime")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string? Runtime { get; set; }
 
     /// <summary>
@@ -153,8 +252,8 @@ public class StremioMetaPreview
             if (string.IsNullOrEmpty(ReleaseInfo))
                 return null;
 
-            // Handle year ranges like "2019-2023" or single years like "2019"
-            var yearStr = ReleaseInfo.Split('-')[0].Trim();
+            // Handle year ranges like "2019-2023" (hyphen or en dash) or single years like "2019"
+            var yearStr = ReleaseInfo.Split('-', '\u2013')[0].Trim();
             return int.TryParse(yearStr, out var year) ? year : null;
         }
     }
@@ -169,7 +268,7 @@ public class StremioMetaPreview
             if (string.IsNullOrEmpty(ImdbRating))
                 return null;
 
-            return double.TryParse(ImdbRating, out var rating) ? rating : null;
+            return double.TryParse(ImdbRating, NumberStyles.Float, CultureInfo.InvariantCulture, out var rating) ? rating : null;
         }
     }
 }
@@ -320,7 +419,7 @@ public class StremioMeta : StremioMetaPreview
             if (string.IsNullOrEmpty(Released))
                 return null;
 
-            return DateTime.TryParse(Released, out var date) ? date : null;
+            return DateTime.TryParse(Released, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var date) ? date : null;
         }
     }
 }
@@ -404,7 +503,7 @@ public class StremioVideo
             if (string.IsNullOrEmpty(Released))
                 return null;
 
-            return DateTime.TryParse(Released, out var date) ? date : null;
+            return DateTime.TryParse(Released, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var date) ? date : null;
         }
     }
 }

@@ -21,6 +21,7 @@ public class DynamicLibraryController : ControllerBase
     private readonly SubtitleService _subtitleService;
     private readonly PersistenceService _persistenceService;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly StreamPreparationService _preparation;
     private readonly ILogger<DynamicLibraryController> _logger;
 
     public DynamicLibraryController(
@@ -28,16 +29,29 @@ public class DynamicLibraryController : ControllerBase
         SubtitleService subtitleService,
         PersistenceService persistenceService,
         IHttpClientFactory httpClientFactory,
+        StreamPreparationService preparation,
         ILogger<DynamicLibraryController> logger)
     {
         _itemCache = itemCache;
         _subtitleService = subtitleService;
         _persistenceService = persistenceService;
         _httpClientFactory = httpClientFactory;
+        _preparation = preparation;
         _logger = logger;
     }
 
     private PluginConfiguration Config => DynamicLibraryPlugin.Instance?.Configuration ?? new PluginConfiguration();
+
+    /// <summary>
+    /// Sends ffmpeg on to the addon stream. Anonymous because ffmpeg has no login; the ID is a hash
+    /// of the secret stream URL, so it cannot be guessed.
+    /// </summary>
+    [HttpGet("Source/{mediaSourceId}")]
+    [HttpHead("Source/{mediaSourceId}")]
+    [AllowAnonymous]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    public ActionResult GetSource([FromRoute] string mediaSourceId) =>
+        _preparation.GetStreamUrl(mediaSourceId) is { } url ? Redirect(url) : NotFound();
 
     /// <summary>
     /// Get a dynamic item by ID.
