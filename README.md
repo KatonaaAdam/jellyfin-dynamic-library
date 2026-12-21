@@ -379,35 +379,124 @@ Virtual items use deterministic GUIDs generated from a unique prefix (`jellyfin-
 
 ## Remote Access (Tailscale)
 
-Jellyfin is reached from other networks through [Tailscale](https://tailscale.com), without opening ports on the
-router:
+Jellyfin is reached from other networks, even from abroad, through [Tailscale](https://tailscale.com), a private
+encrypted network between your own and shared devices. No router port is opened, so the server stays invisible from the
+internet. Everything below is needed for playback to work reliably from outside the home network.
 
-1. Install Tailscale on the Jellyfin machine and log in. Note its `100.x.y.z` address and turn off
-   **Disable key expiry** for it in the admin console, otherwise it drops out after 180 days.
-2. Allow Jellyfin through the Windows firewall for Tailscale addresses only. Jellyfin's own rule covers the *Public*
+### 1. Server Machine
+
+| # | What | Why | How / check |
+|---|---|---|---|
+| 1 | Machine stays on and never sleeps | A sleeping machine cannot be reached | *Settings > System > Power*: sleep on power *Never*; on a laptop also set closing the lid to *Do nothing*. Check: `powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE` shows `0x00000000` |
+| 2 | Someone is signed in after a restart | The Jellyfin tray app and Docker Desktop start only at sign-in; Windows Update restarts the machine | Sign in after each restart, or enable automatic sign-in |
+| 3 | Jellyfin starts at sign-in | | Jellyfin tray: *Run at startup* (`JellyfinTray` under the `Run` registry key) |
+| 4 | Docker Desktop starts at sign-in | StremHU Source runs in it; the container itself has `restart: unless-stopped` | Docker Desktop *Settings > General > Start Docker Desktop when you sign in*. Check: `docker ps` lists `stremhu-source` after a restart |
+| 5 | One network, preferably a cable, with a DHCP reservation | A changing LAN IP confuses LAN clients and StremHU Source (`HOST_IP`) | Router: reserve the machine's IP for its MAC address. Remote playback no longer depends on it (see *Stream Proxy*) |
+| 6 | Upload speed | Every remote viewer is served from the home connection | Measure it (for example speedtest.net). Roughly 8–10 Mbit/s per 1080p viewer with transcoding, far more for large original files |
+
+### 2. Tailscale on the Server
+
+1. Install Tailscale and sign in. Note the machine's `100.x.y.z` address (tray icon or `tailscale ip -4`).
+2. In the [admin console](https://login.tailscale.com/admin/machines), open the machine's **⋯** menu and select
+   **Disable key expiry**, otherwise the machine drops out after 180 days.
+3. Tray icon **> Preferences > Run unattended**: keeps the machine connected when nobody is signed in to Windows.
+4. Protect the account you sign in to Tailscale with (Google, Microsoft…) with two-step verification. Whoever controls
+   it controls the network.
+5. Allow Jellyfin through the Windows firewall for Tailscale addresses only. Jellyfin's own rule covers the *Public*
    profile, while the Tailscale adapter is *Private*. In an elevated PowerShell:
    ```powershell
    New-NetFirewallRule -DisplayName "Jellyfin - Tailscale" -Direction Inbound -Protocol TCP -LocalPort 8096 -RemoteAddress 100.64.0.0/10 -Action Allow
    ```
-3. Share the machine with each remote user (**Machines > ⋯ > Share**). They install Tailscale on their own device under
-   their own account; it can be a phone, Android TV / Google TV, Apple TV or a computer. Samsung (Tizen) and LG
-   (webOS) TVs cannot run Tailscale, so use a Google TV device next to them.
-4. In the Jellyfin app the server address is `http://100.x.y.z:8096`.
-5. In **Dashboard > Playback** set the internet streaming bitrate limit to about 70–80% of the home upload speed.
-   Do not add `100.64.0.0/10` to the LAN networks, so remote clients get that limit.
 
-At home, use the LAN address. A client connecting through the `100.x` address counts as remote and gets the bitrate
-limit.
+### 3. Jellyfin Settings
 
-nCore streams play remotely through the stream proxy. **Open issue:** in a first test over mobile data, Jellyfin for
-Android 2.7.3 reported `DirectPlayError` for an MKV (H.264 + AC3) offered as DirectPlay and fell back to transcoding,
-which played. The cause is not known yet; the proxy request log above is there to find it.
+| Setting | Value | Without it |
+|---|---|---|
+| *Dashboard > Networking > Allow remote connections to this server* | On | Remote clients are refused; the log shows `RejectDueToRemoteAccessDisabled` |
+| *Dashboard > Networking > LAN networks* | Leave `100.64.0.0/10` out | Tailscale clients would count as local and skip the bitrate limit |
+| *Dashboard > Playback > Internet streaming bitrate limit* | About 70–80% of the upload speed | Remote playback stutters when a file's bitrate exceeds the upload |
+| *Dashboard > Playback > Transcoding* | Hardware acceleration on (see *Transcoding Performance*) | Software transcoding of 1080p stutters on a laptop CPU |
+| *Dashboard > Users > (user)* | Strong password; *Allow remote connections* and video/audio transcoding allowed | The user cannot sign in remotely, or a file the device cannot play does not start |
+| *Dashboard > Plugins > Dynamic Library* | `AIOStreamsUrl` with the `127-0-0-1` host; this fork with the stream proxy installed | nCore titles do not start remotely |
+
+### 4. Each Remote Viewer
+
+1. **A Tailscale account of their own** (Google, Microsoft, Apple or GitHub sign-in). For a device you set up for someone,
+   a separate account you create for it works too, so you can fix it later.
+2. **Share the server with it:** admin console, the machine's **⋯** menu, **Share…**, then send the invite. The viewer
+   sees only this machine, not your other devices, and the share can be revoked at any time. Inviting them as a
+   member of your network instead would show them all your devices.
+3. Optional: limit shared users to port 8096 with an access rule (ACL) in the admin console. By default they can reach
+   every open port on the machine, for example StremHU Source's web UI on 7070.
+4. **A device that runs Tailscale:** phone, Android TV / Google TV, Apple TV or a computer. Samsung (Tizen) and LG (webOS)
+   TVs cannot run it, so use a Google TV device on their HDMI port. On a TV device, check after a restart that Tailscale
+   reconnects by itself.
+5. **The Jellyfin app** with the server address `http://100.x.y.z:8096` and their own Jellyfin user.
+
+At home, use the LAN address instead: a client connecting through the `100.x` address counts as remote and gets the
+bitrate limit.
+
+### 5. Checking It
+
+1. On a phone with Tailscale, switch off Wi-Fi so it uses mobile data.
+2. Open `http://100.x.y.z:8096` in its browser: the Jellyfin sign-in page must load.
+3. In the Jellyfin app, play a local file and an nCore title, and seek in both.
+4. The Jellyfin log shows what happened:
+
+| Log line | Meaning |
+|---|---|
+| `Blocking request ... RejectDueToRemoteAccessDisabled` | *Allow remote connections* is off |
+| `Stream proxy: 1 source(s) handed out as "100.x.y.z:8096" URLs (login key: True)` | The client received a Jellyfin URL |
+| `Stream proxy: "GET" ... from "100.x.y.z" -> 200` (or `206`) | The client is streaming through Jellyfin |
+| `"<title>": DirectPlay` | The original file is played |
+| `"<title>": Transcode (DirectPlayError)` | The client could not play the original and fell back to transcoding |
+| `Stream proxy: the source did not answer` | Jellyfin cannot reach StremHU Source |
+
+Nothing loads at all: check that Tailscale shows the server as connected on the client (`tailscale ping 100.x.y.z` from
+the server should answer), and that the firewall rule exists.
+
+### Playback Status
+
+nCore streams play remotely through the stream proxy: the client receives the Jellyfin URL, fetches the stream through
+it, and seeking works.
+
+**Open issue: DirectPlay fails on Jellyfin for Android.** In two tests over mobile data (Jellyfin for Android 2.7.3 on a
+Pixel 8a), the server offered DirectPlay, the phone fetched the proxied stream successfully (`200 video/x-matroska`,
+requests without a `Range` header), then reported `DirectPlayError` within a few seconds, and Jellyfin switched to
+transcoding:
+
+| Film | Streams | Result |
+|---|---|---|
+| 101 kiskutya | MKV, H.264, AC3 (hun) ×2 | DirectPlayError → Transcode |
+| 2067 – Időhurok (26.8 GB) | MKV, H.264, AC3 (hun), DTS (eng) | DirectPlayError → Transcode |
+
+The proxy answers correctly, so the suspected cause is the phone's player failing on the AC3/DTS audio although its
+device profile claims support. Not yet confirmed: the next step is to play a title with AAC audio and compare.
+
+### Transcoding Performance
+
+Fallback transcoding runs on the server. With hardware acceleration off (`HardwareAccelerationType` = `none`), a laptop
+CPU (i5-9300HF) cannot keep up with a high-bitrate 1080p film and playback stutters. The machine has an NVIDIA GTX 1050
+(no integrated GPU, so no Quick Sync):
+
+1. Update the NVIDIA driver. The installed one (457.49, from 2020) is likely too old for the ffmpeg bundled with
+   Jellyfin 10.11.
+2. **Dashboard > Playback > Transcoding**: hardware acceleration *Nvidia NVENC*, hardware decoding for H264 and HEVC
+   (not HEVC 10-bit, which the GTX 1050 cannot decode), hardware encoding on.
+3. Check the `FFmpeg.Transcode-*.log` files in the log folder: the encoder should be `h264_nvenc`, not `libx264`.
+
+Large remux files (around 30 Mbit/s) can also exceed the home upload speed or a mobile connection even without
+transcoding. Pick a smaller version in the client, or rely on the internet bitrate limit, which applies once the
+stream's codecs have been read.
 
 ## Known Limitations
 
 - Proxied streams pass through the Jellyfin machine, so remote viewing uses its upload bandwidth (as any remote Jellyfin
   playback does)
-- Jellyfin for Android may fall back from DirectPlay to transcoding for proxied streams (see *Remote Access*)
+- Jellyfin for Android falls back from DirectPlay to transcoding for proxied MKV streams with AC3/DTS audio (see
+  *Remote Access*)
+- When a torrent has not started within 20 seconds, the stream is offered unchecked, so the bitrate limit and codec checks
+  apply only on a later attempt
 - HLS (`.m3u8`) addon streams are not proxied, because their segment URLs are relative to the playlist
 - Virtual items (without persistence) are ephemeral and exist only in memory cache
 - Playback requires a configured stream provider (AIOStreams, Embedarr, or Direct URLs)
