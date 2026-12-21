@@ -1,12 +1,37 @@
 # Jellyfin Dynamic Library Plugin
 
-> **This fork** targets Jellyfin 10.11.x and adds catalog sync for StremHU Catalog. Setup (Hungarian): [STREMHU.md](STREMHU.md)
+> **This fork** (plugin version 1.5.3) targets **Jellyfin 10.11.x on .NET 9** and adds StremHU Catalog sync,
+> nCore playback through StremHU Source, and server-side codec checks. Setup guide (Hungarian): [STREMHU.md](STREMHU.md)
 
 A Jellyfin plugin that creates an "infinite library" by displaying content from TVDB, TMDB, or Stremio addons even when media files don't exist locally. Search results appear as virtual items that can be browsed for metadata or streamed via configurable providers.
 
+## This Fork: Components
+
+| Component | Role |
+|---|---|
+| **Jellyfin 10.11.x** (Windows, tray app) | Media server; serves the UI, API and transcoding on port `8096` |
+| **Dynamic Library plugin** (this repo) | Syncs catalogs into libraries, adds search results, prepares playback |
+| **[StremHU Catalog](https://catalog.stremhu.app)** | Stremio catalog addon with the catalogs you follow (`Addon URL`) |
+| **Cinemeta** | Search addon for titles outside your catalogs (`Search Addon URL`) |
+| **[StremHU Source](https://github.com/s4pp1/stremhu-source)** (Docker, port `7070`) | Finds titles on nCore by IMDb ID and streams the torrents (`AIOStreams URL`) |
+| **OpenSubtitles** | Hungarian (or other) subtitles for dynamic items |
+| **Tailscale** (optional) | Private network for reaching Jellyfin from outside the home network |
+
+```
+ catalog.stremhu.app ──(every 6 h)──► CatalogSync ──► .strm files in D:\StremHU\movies|tv ──► Jellyfin libraries
+ Cinemeta ──────────────(search)────► SearchActionFilter ──► opened result is imported as a .strm item
+
+ Client ──PlaybackInfo──► Jellyfin + plugin ──► StremHU Source (stream list for the IMDb ID)
+                              │
+                              ├─ ffprobe reads the codecs (via /DynamicLibrary/Source/{id} redirect)
+                              ├─ DirectPlay: the client receives the StremHU Source stream URL
+                              └─ Transcode:  Jellyfin's ffmpeg reads the stream and the client gets HLS from Jellyfin
+```
+
 ## Prerequisites
 
-- Jellyfin 12.0 or later (for Jellyfin 10.11.x use plugin version 1.4.0)
+- Jellyfin 10.11.x (the original upstream 1.5.0 targets Jellyfin 12.0; this fork does not)
+- .NET SDK 9 or later to build
 - At least one metadata source:
   - [TVDB API key](https://thetvdb.com/api-information) - for TV shows and anime
   - [TMDB API key](https://www.themoviedb.org/settings/api) - for movies
@@ -18,7 +43,22 @@ A Jellyfin plugin that creates an "infinite library" by displaying content from 
 
 ## Installation
 
-### From Plugin Repository (Recommended)
+### This Fork (Windows)
+
+1. Stop Jellyfin from its tray icon.
+2. Build and copy the plugin into the server's plugin folder:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+3. Start Jellyfin. **Dashboard > Plugins** should list "Dynamic Library 1.5.3.0" as active.
+4. Configure it with `setup.ps1` (plugin settings, the two libraries, first sync), or by hand as described in
+   [STREMHU.md](STREMHU.md).
+
+`upgrade.ps1` upgrades a Jellyfin 10.10.7 server to 10.11.11 with a full backup and swaps in the matching plugin.
+
+### From Plugin Repository (upstream only)
+
+These steps install the original upstream plugin, not this fork.
 
 1. In Jellyfin, go to **Dashboard > Plugins > Repositories**
 2. Click **Add** and enter:
@@ -121,6 +161,8 @@ TMDB metadata is fetched in a single API call using `append_to_response` (credit
 |---------|---------|-------------|
 | `CatalogProvider` | StremioAddon, Direct | Source for metadata and search results |
 | `StremioCatalogUrl` | - | Stremio addon URL (when using StremioAddon mode) |
+| `EnableCatalogSync` | false | Sync the addon's catalogs into the library as .strm items (fork). Runs as the *Dynamic Library: Catalog Sync* scheduled task, every 6 hours by default |
+| `StremioSearchUrl` | `https://v3-cinemeta.strem.io` | Addon searched for titles outside the library (fork). Empty: search only the library |
 
 **Stremio Addon Examples:**
 ```
@@ -152,8 +194,39 @@ https://your-aiometadata-instance.com/xxxxx
 
 | Setting | Description |
 |---------|-------------|
-| `AIOStreamsUrl` | Full AIOStreams addon URL including encrypted config (e.g., `https://aiostreams.elfhosted.com/E2_xxxxx`) |
+| `AIOStreamsUrl` | Full AIOStreams addon URL including encrypted config (e.g., `https://aiostreams.elfhosted.com/E2_xxxxx`). Any Stremio stream addon works, including StremHU Source (see below) |
 | `EnableHlsProbing` | Probe HLS streams for accurate duration (helps with scrubbing on Android TV). Disable if experiencing playback issues with token-based streams. Default: false |
+
+#### StremHU Source (nCore)
+
+StremHU Source runs in Docker on the Jellyfin machine (`docker-compose.yaml` with `HOST_IP` and port `7070`). Its
+addon URL uses a `local-ip.medicmobile.org` host name, a public DNS name that resolves to the IP written in it
+(`192-168-0-11.local-ip.medicmobile.org` → `192.168.0.11`) and comes with a valid HTTPS certificate.
+
+Two addresses matter, and they are set separately:
+
+| Where | What it controls | Recommended value |
+|---|---|---|
+| Plugin `AIOStreamsUrl` | How Jellyfin reaches StremHU Source | `https://127-0-0-1.local-ip.medicmobile.org:7070/api/<key>/stremio/manifest.json`. Loopback, so it never changes |
+| StremHU Source `HOST_IP` | The host in the stream URLs it returns, which clients open for DirectPlay | The Jellyfin machine's current LAN IP |
+
+If the machine's LAN IP changes (another Wi-Fi network, a new DHCP lease) while `HOST_IP` stays the same, stream lists
+still load but no stream opens: ffprobe fails and the client cannot connect. Fix `HOST_IP` and run
+`docker compose up -d` in the compose folder. To prevent it, keep the machine on one network, preferably on a cable, and
+reserve its IP in the router (DHCP reservation).
+
+#### Playback Preparation (fork)
+
+When a dynamic item is played, `StreamPreparationService`:
+
+1. asks the stream addon for streams and probes the chosen one with ffprobe through
+   `/DynamicLibrary/Source/{id}`. That endpoint only redirects, so the addon URL, which holds the user's key, stays
+   out of Jellyfin's ffmpeg log. The ID is a hash of the URL and cannot be guessed;
+2. registers the probed codecs through `PreparedMediaSourceProvider`, so Jellyfin's transcoder knows the source;
+3. runs Jellyfin's `StreamBuilder` against the client's device profile and returns either **DirectPlay** (the client
+   opens the addon URL itself) or **Transcode** (for example AC3 audio or AVI in a browser).
+
+If the probe fails or times out, the stream is offered unchecked as DirectPlay.
 
 #### Embedarr Settings
 
@@ -289,8 +362,38 @@ User plays item -> PlaybackInfoFilter gets stream URL
 
 Virtual items use deterministic GUIDs generated from a unique prefix (`jellyfin-dynamiclibrary-plugin:`) to prevent collisions with real library items.
 
+## Remote Access (Tailscale)
+
+Jellyfin is reached from other networks through [Tailscale](https://tailscale.com), without opening ports on the
+router:
+
+1. Install Tailscale on the Jellyfin machine and log in. Note its `100.x.y.z` address and turn off
+   **Disable key expiry** for it in the admin console, otherwise it drops out after 180 days.
+2. Allow Jellyfin through the Windows firewall for Tailscale addresses only. Jellyfin's own rule covers the *Public*
+   profile, while the Tailscale adapter is *Private*. In an elevated PowerShell:
+   ```powershell
+   New-NetFirewallRule -DisplayName "Jellyfin - Tailscale" -Direction Inbound -Protocol TCP -LocalPort 8096 -RemoteAddress 100.64.0.0/10 -Action Allow
+   ```
+3. Share the machine with each remote user (**Machines > ⋯ > Share**). They install Tailscale on their own device under
+   their own account; it can be a phone, Android TV / Google TV, Apple TV or a computer. Samsung (Tizen) and LG
+   (webOS) TVs cannot run Tailscale, so use a Google TV device next to them.
+4. In the Jellyfin app the server address is `http://100.x.y.z:8096`.
+5. In **Dashboard > Playback** set the internet streaming bitrate limit to about 70–80% of the home upload speed.
+   Do not add `100.64.0.0/10` to the LAN networks, so remote clients get that limit.
+
+At home, use the LAN address. A client connecting through the `100.x` address counts as remote and gets the bitrate
+limit.
+
+**Current limitation:** library browsing, local files and transcoded dynamic streams work remotely. A **DirectPlay**
+nCore stream does not, because the client receives the StremHU Source URL (`HOST_IP`, a LAN address) and cannot reach
+it through Tailscale. This applies to the `/Videos/{id}/stream` redirect in `VideoStreamFilter` too. Fixing it requires
+the plugin to proxy dynamic streams through Jellyfin.
+
 ## Known Limitations
 
+- DirectPlay of dynamic streams hands the stream addon URL (with its key) to the client, so the client must be able to reach
+  StremHU Source directly (see *Remote Access*)
+- StremHU Source's `HOST_IP` must follow the machine's LAN IP
 - Virtual items (without persistence) are ephemeral and exist only in memory cache
 - Playback requires a configured stream provider (AIOStreams, Embedarr, or Direct URLs)
 - Some metadata may be incomplete depending on API availability
@@ -308,6 +411,18 @@ The plugin includes workarounds for Android TV's version selection quirks. If yo
 1. Check that your stream provider is correctly configured
 2. For AIOStreams, verify your addon URL is valid and not expired
 3. For Direct mode, ensure URL templates include all required placeholders
+
+### Dynamic Item Does Not Start (StremHU Source)
+Check the Jellyfin log (`C:\ProgramData\Jellyfin\Server\log\log_YYYYMMDD.log`):
+
+| Log line | Cause | Fix |
+|---|---|---|
+| `Error fetching movie streams from AIOStreams ... (…:7070)` | Jellyfin cannot reach StremHU Source | Start the container (`docker ps`), and set `AIOStreamsUrl` to the `127-0-0-1` host |
+| `AIOStreams returned no streams` | Nothing found on nCore for that IMDb ID, or the source is down | Check the source's web UI |
+| `Could not read the codecs of ... ffprobe failed` | The stream URL is unreachable, usually because `HOST_IP` is out of date | Set `HOST_IP` to the current LAN IP and run `docker compose up -d` |
+
+`AIOStreamsUrl` changes take effect after a Jellyfin restart when the config file is edited directly. Saving them
+from the plugin page applies them right away.
 
 ### Missing Subtitles
 1. Verify OpenSubtitles API key is correct
@@ -330,12 +445,11 @@ dotnet build Jellyfin.Plugin.DynamicLibrary/Jellyfin.Plugin.DynamicLibrary.cspro
 ### Local Testing
 
 ```bash
-# Start test Jellyfin container
-cd jellyfin-test && docker-compose up -d
-
-# Build and install plugin
-./install-plugin.sh jellyfin
+python tests/integration_test.py <empty work folder>
 ```
+
+The test starts the installed Jellyfin on port 8097 with its own data folder; `tests/mock_addon.py` stands in for
+StremHU Catalog and the stream addon.
 
 ### Release Process
 
