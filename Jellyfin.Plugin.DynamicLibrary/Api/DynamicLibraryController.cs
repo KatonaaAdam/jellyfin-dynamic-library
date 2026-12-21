@@ -22,6 +22,7 @@ public class DynamicLibraryController : ControllerBase
     private readonly PersistenceService _persistenceService;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly StreamPreparationService _preparation;
+    private readonly StreamProxyService _proxy;
     private readonly ILogger<DynamicLibraryController> _logger;
 
     public DynamicLibraryController(
@@ -30,6 +31,7 @@ public class DynamicLibraryController : ControllerBase
         PersistenceService persistenceService,
         IHttpClientFactory httpClientFactory,
         StreamPreparationService preparation,
+        StreamProxyService proxy,
         ILogger<DynamicLibraryController> logger)
     {
         _itemCache = itemCache;
@@ -37,6 +39,7 @@ public class DynamicLibraryController : ControllerBase
         _persistenceService = persistenceService;
         _httpClientFactory = httpClientFactory;
         _preparation = preparation;
+        _proxy = proxy;
         _logger = logger;
     }
 
@@ -51,7 +54,18 @@ public class DynamicLibraryController : ControllerBase
     [AllowAnonymous]
     [ApiExplorerSettings(IgnoreApi = true)]
     public ActionResult GetSource([FromRoute] string mediaSourceId) =>
-        _preparation.GetStreamUrl(mediaSourceId) is { } url ? Redirect(url) : NotFound();
+        _preparation.GetStreamUrl(mediaSourceId) is { } url ? Redirect(StreamProxyService.ForServer(url)) : NotFound();
+
+    /// <summary>
+    /// Streams an addon stream to a client through Jellyfin. The token comes from a PlaybackInfo answer;
+    /// the file name only gives players a hint about the container.
+    /// </summary>
+    [HttpGet("Play/{token}/{file}")]
+    [HttpHead("Play/{token}/{file}")]
+    [Authorize]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    public IActionResult Play([FromRoute] string token, [FromRoute] string file) =>
+        _proxy.Resolve(token) is { } url ? _proxy.Result(url) : NotFound();
 
     /// <summary>
     /// Get a dynamic item by ID.

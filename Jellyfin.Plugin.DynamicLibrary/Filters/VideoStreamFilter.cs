@@ -10,13 +10,15 @@ namespace Jellyfin.Plugin.DynamicLibrary.Filters;
 /// <summary>
 /// Filter that intercepts video stream requests for persisted dynamic library items.
 /// When a client requests /Videos/{id}/stream for a .strm file with a dynamiclibrary:// URL,
-/// this filter redirects to the actual stream URL from the AIOStreams cache instead of
-/// letting Jellyfin try to proxy the custom protocol (which would fail).
+/// this filter streams the actual stream URL from the AIOStreams cache through Jellyfin instead of
+/// letting Jellyfin try to open the custom protocol (which would fail). Streaming rather than redirecting
+/// keeps the addon URL (and its key) from the client, and works for clients that cannot reach the addon.
 /// </summary>
 public class VideoStreamFilter : IAsyncActionFilter, IOrderedFilter
 {
     private readonly DynamicItemCache _itemCache;
     private readonly ILibraryManager _libraryManager;
+    private readonly StreamProxyService _proxy;
     private readonly ILogger<VideoStreamFilter> _logger;
 
     private static readonly HashSet<string> StreamActions = new(StringComparer.OrdinalIgnoreCase)
@@ -30,10 +32,12 @@ public class VideoStreamFilter : IAsyncActionFilter, IOrderedFilter
     public VideoStreamFilter(
         DynamicItemCache itemCache,
         ILibraryManager libraryManager,
+        StreamProxyService proxy,
         ILogger<VideoStreamFilter> logger)
     {
         _itemCache = itemCache;
         _libraryManager = libraryManager;
+        _proxy = proxy;
         _logger = logger;
     }
 
@@ -77,8 +81,8 @@ public class VideoStreamFilter : IAsyncActionFilter, IOrderedFilter
             var streamUrl = _itemCache.GetAIOStreamsStreamUrl(mediaSourceId);
             if (!string.IsNullOrEmpty(streamUrl))
             {
-                _logger.LogInformation("[DynamicLibrary] VideoStream: Redirecting to AIOStreams URL for MediaSource {Id}", mediaSourceId);
-                context.Result = new RedirectResult(streamUrl, permanent: false);
+                _logger.LogInformation("[DynamicLibrary] VideoStream: Streaming the AIOStreams URL for MediaSource {Id}", mediaSourceId);
+                context.Result = _proxy.Result(streamUrl);
                 return;
             }
 
@@ -86,8 +90,8 @@ public class VideoStreamFilter : IAsyncActionFilter, IOrderedFilter
             var mapping = _itemCache.GetAIOStreamsMapping(mediaSourceId);
             if (mapping != null && !string.IsNullOrEmpty(mapping.StreamUrl))
             {
-                _logger.LogInformation("[DynamicLibrary] VideoStream: Redirecting via mapping for MediaSource {Id}", mediaSourceId);
-                context.Result = new RedirectResult(mapping.StreamUrl, permanent: false);
+                _logger.LogInformation("[DynamicLibrary] VideoStream: Streaming via mapping for MediaSource {Id}", mediaSourceId);
+                context.Result = _proxy.Result(mapping.StreamUrl);
                 return;
             }
         }
@@ -108,8 +112,8 @@ public class VideoStreamFilter : IAsyncActionFilter, IOrderedFilter
                         var itemStreamUrl = _itemCache.GetItemStreamUrl(itemId);
                         if (!string.IsNullOrEmpty(itemStreamUrl))
                         {
-                            _logger.LogInformation("[DynamicLibrary] VideoStream: Redirecting to cached stream URL for item {Name}", libraryItem.Name);
-                            context.Result = new RedirectResult(itemStreamUrl, permanent: false);
+                            _logger.LogInformation("[DynamicLibrary] VideoStream: Streaming the cached stream URL for item {Name}", libraryItem.Name);
+                            context.Result = _proxy.Result(itemStreamUrl);
                             return;
                         }
 

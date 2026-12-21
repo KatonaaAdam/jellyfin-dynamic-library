@@ -22,6 +22,9 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         // Register HttpClient for image proxying
         services.AddHttpClient();
 
+        // Streams to clients: a torrent can take minutes to start and a film runs for hours
+        services.AddHttpClient(StreamProxyService.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
+
         // Register HttpContextAccessor for accessing request context
         services.AddHttpContextAccessor();
 
@@ -46,6 +49,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<PersistenceService>();
         services.AddSingleton<CatalogSyncService>();
         services.AddSingleton<StreamPreparationService>();
+        services.AddSingleton<StreamProxyService>();
         services.AddSingleton<LibraryImportService>();
 
         // Register filters
@@ -58,6 +62,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<PlaybackInfoFilter>();
         services.AddSingleton<SubtitleFilter>();
         services.AddSingleton<VideoStreamFilter>();
+        services.AddSingleton<StreamUrlFilter>();
 
         // Register filters with MVC
         services.PostConfigure<Microsoft.AspNetCore.Mvc.MvcOptions>(options =>
@@ -68,7 +73,8 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             options.Filters.AddService<DynamicItemEndpointsFilter>(order: 0);   // Handle secondary endpoints
             options.Filters.AddService<SeasonEpisodeFilter>(order: 0);          // Handle seasons/episodes
             options.Filters.AddService<PlaybackInfoFilter>(order: 0);           // Handle playback info for dynamic items
-            options.Filters.AddService<VideoStreamFilter>(order: 0);            // Redirect video streams for dynamic items
+            options.Filters.AddService<VideoStreamFilter>(order: 0);            // Stream video for dynamic items through Jellyfin
+            options.Filters.AddService<StreamUrlFilter>(order: 0);              // Hand clients Jellyfin URLs instead of addon URLs
             options.Filters.AddService<SubtitleFilter>(order: 0);               // Handle subtitles for dynamic items
             options.Filters.AddService<SearchActionFilter>(order: 1);
         });

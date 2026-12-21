@@ -208,25 +208,40 @@ Two addresses matter, and they are set separately:
 | Where | What it controls | Recommended value |
 |---|---|---|
 | Plugin `AIOStreamsUrl` | How Jellyfin reaches StremHU Source | `https://127-0-0-1.local-ip.medicmobile.org:7070/api/<key>/stremio/manifest.json`. Loopback, so it never changes |
-| StremHU Source `HOST_IP` | The host in the stream URLs it returns, which clients open for DirectPlay | The Jellyfin machine's current LAN IP |
+| StremHU Source `HOST_IP` | The host in the stream URLs it returns | The Jellyfin machine's LAN IP |
 
-If the machine's LAN IP changes (another Wi-Fi network, a new DHCP lease) while `HOST_IP` stays the same, stream lists
-still load but no stream opens: ffprobe fails and the client cannot connect. Fix `HOST_IP` and run
-`docker compose up -d` in the compose folder. To prevent it, keep the machine on one network, preferably on a cable, and
-reserve its IP in the router (DHCP reservation).
+Clients never open these stream URLs (see *Stream Proxy*), and Jellyfin reaches them through the `AIOStreamsUrl` host:
+a stream URL with the same scheme and port whose host is a LAN or loopback address, or a `local-ip.medicmobile.org`
+name for one, is fetched from the `AIOStreamsUrl` host instead (`StreamProxyService.ForServer`). An out-of-date
+`HOST_IP` after the machine changed networks therefore no longer breaks playback. It still matters to other apps that
+use StremHU Source directly, such as Stremio.
 
 #### Playback Preparation (fork)
 
 When a dynamic item is played, `StreamPreparationService`:
 
 1. asks the stream addon for streams and probes the chosen one with ffprobe through
-   `/DynamicLibrary/Source/{id}`. That endpoint only redirects, so the addon URL, which holds the user's key, stays
-   out of Jellyfin's ffmpeg log. The ID is a hash of the URL and cannot be guessed;
+   `/DynamicLibrary/Source/{id}`. That endpoint only redirects (to the `ForServer` address), so the addon URL, which
+   holds the user's key, stays out of Jellyfin's ffmpeg log. The ID is a hash of the URL and cannot be guessed;
 2. registers the probed codecs through `PreparedMediaSourceProvider`, so Jellyfin's transcoder knows the source;
-3. runs Jellyfin's `StreamBuilder` against the client's device profile and returns either **DirectPlay** (the client
-   opens the addon URL itself) or **Transcode** (for example AC3 audio or AVI in a browser).
+3. runs Jellyfin's `StreamBuilder` against the client's device profile and returns either **DirectPlay** (the original
+   file, through the stream proxy) or **Transcode** (for example AC3 audio or AVI in a browser).
 
 If the probe fails or times out, the stream is offered unchecked as DirectPlay.
+
+#### Stream Proxy (fork)
+
+Clients play dynamic streams through Jellyfin and never receive the addon URL:
+
+- `StreamUrlFilter` (a result filter, so it also sees answers other filters return early) replaces the `Path` of each
+  addon source in a PlaybackInfo answer with
+  `{scheme}://{host the client used}/DynamicLibrary/Play/{token}/stream.{container}?ApiKey={the client's token}`.
+  The token is derived from the addon URL and kept in memory for 12 hours (sliding).
+- `/DynamicLibrary/Play/{token}/{file}` requires a login and streams the addon URL, passing `Range` through for seeking.
+- `VideoStreamFilter` streams `/Videos/{id}/stream` requests for dynamic items the same way instead of redirecting.
+
+Because the URL uses the address the client reached Jellyfin on, the same item plays at home (LAN) and remotely
+(Tailscale). Each proxied request is logged as `Stream proxy: GET <range> from <client> -> <status>`.
 
 #### Embedarr Settings
 
@@ -384,16 +399,16 @@ router:
 At home, use the LAN address. A client connecting through the `100.x` address counts as remote and gets the bitrate
 limit.
 
-**Current limitation:** library browsing, local files and transcoded dynamic streams work remotely. A **DirectPlay**
-nCore stream does not, because the client receives the StremHU Source URL (`HOST_IP`, a LAN address) and cannot reach
-it through Tailscale. This applies to the `/Videos/{id}/stream` redirect in `VideoStreamFilter` too. Fixing it requires
-the plugin to proxy dynamic streams through Jellyfin.
+nCore streams play remotely through the stream proxy. **Open issue:** in a first test over mobile data, Jellyfin for
+Android 2.7.3 reported `DirectPlayError` for an MKV (H.264 + AC3) offered as DirectPlay and fell back to transcoding,
+which played. The cause is not known yet; the proxy request log above is there to find it.
 
 ## Known Limitations
 
-- DirectPlay of dynamic streams hands the stream addon URL (with its key) to the client, so the client must be able to reach
-  StremHU Source directly (see *Remote Access*)
-- StremHU Source's `HOST_IP` must follow the machine's LAN IP
+- Proxied streams pass through the Jellyfin machine, so remote viewing uses its upload bandwidth (as any remote Jellyfin
+  playback does)
+- Jellyfin for Android may fall back from DirectPlay to transcoding for proxied streams (see *Remote Access*)
+- HLS (`.m3u8`) addon streams are not proxied, because their segment URLs are relative to the playlist
 - Virtual items (without persistence) are ephemeral and exist only in memory cache
 - Playback requires a configured stream provider (AIOStreams, Embedarr, or Direct URLs)
 - Some metadata may be incomplete depending on API availability
@@ -419,7 +434,8 @@ Check the Jellyfin log (`C:\ProgramData\Jellyfin\Server\log\log_YYYYMMDD.log`):
 |---|---|---|
 | `Error fetching movie streams from AIOStreams ... (…:7070)` | Jellyfin cannot reach StremHU Source | Start the container (`docker ps`), and set `AIOStreamsUrl` to the `127-0-0-1` host |
 | `AIOStreams returned no streams` | Nothing found on nCore for that IMDb ID, or the source is down | Check the source's web UI |
-| `Could not read the codecs of ... ffprobe failed` | The stream URL is unreachable, usually because `HOST_IP` is out of date | Set `HOST_IP` to the current LAN IP and run `docker compose up -d` |
+| `Could not read the codecs of ... ffprobe failed` | The stream did not start in time, or its host is unreachable and not a LAN address `ForServer` can redirect | Check the source; the stream still plays unchecked |
+| `Stream proxy: the source did not answer` | Jellyfin cannot reach the stream URL | Check that StremHU Source runs and `AIOStreamsUrl` works |
 
 `AIOStreamsUrl` changes take effect after a Jellyfin restart when the config file is edited directly. Saving them
 from the plugin page applies them right away.

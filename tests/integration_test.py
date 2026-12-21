@@ -37,6 +37,16 @@ def call(path, body=None, method=None, raw=False):
         return content if raw else (json.loads(content) if content else None)
 
 
+def fetch(url, byte_range=None):
+    """Plain GET like a video player: no login header. Returns the status, the body and the final URL after redirects."""
+    request = urllib.request.Request(url, headers={"Range": byte_range} if byte_range else {})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status, response.read(), response.geturl()
+    except urllib.error.HTTPError as error:
+        return error.code, b"", url
+
+
 def check(name, ok, detail=""):
     global failures
     failures += not ok
@@ -213,6 +223,16 @@ try:
     check("switching to the English track works", result == (["aac", "h264"], 1500), result)
     direct = play(film, "aac,ac3", MediaSourceId=version[0]["Id"])
     check("a player with AC3 still gets the original", direct["SupportsDirectPlay"] and not direct.get("TranscodingUrl"))
+    # Clients get a Jellyfin URL, so they need to reach only Jellyfin (LAN or Tailscale) and never see the addon key
+    path, original = direct.get("Path") or "", (work / "film.mkv").read_bytes()
+    check("player gets a Jellyfin URL without the addon key", path.startswith(BASE + "/DynamicLibrary/Play/") and KEY not in path, path)
+    check("the stream needs a login", fetch(path.split("?")[0])[0] == 401)
+    status, body, final = fetch(path, "bytes=100-199")
+    check("the stream plays through Jellyfin and can seek", (status, body, final) == (206, original[100:200], path), (status, len(body), final))
+    stream = f"{BASE}/Videos/{film}/stream?static=true&mediaSourceId={direct['Id']}&ApiKey={token}"
+    status, body, final = fetch(stream, "bytes=0-99")
+    check("the stream endpoint serves the film instead of redirecting to the addon", (status, body, final) == (206, original[:100], stream),
+          (status, len(body), final))
     check("playing without choosing a version works", bool(play(film, "aac").get("TranscodingUrl")))
     episode = next(e for e in items("Episode", Limit=200) if e.get("ParentIndexNumber") == 1 and e.get("IndexNumber") == 1)
     # Most synced episodes on a real server have no air date
@@ -236,6 +256,7 @@ try:
         check("movie from search gets AC3 converted", not source["SupportsDirectPlay"] and bool(source.get("TranscodingUrl")),
               {k: source.get(k) for k in ("Container", "SupportsDirectPlay", "TranscodingUrl")})
         check("search result id plays through the library item", bool(play(outside[0]["Id"], "aac").get("TranscodingUrl")))
+    set_state(stale_host=True)
     found = items("Series", searchTerm="chernobyl")
     check("search finds a series that is not in the catalog", [i["Name"] for i in found] == ["Chernobyl"], [i["Name"] for i in found])
     if found:
@@ -246,7 +267,12 @@ try:
         parts = call(f"/Shows/{show['Id']}/Episodes?userId={user}")["Items"]
         check("its episodes are in the library", len(parts) == 5, len(parts))
         if parts:
-            check("its first episode plays with conversion", bool(play(parts[0]["Id"], "aac").get("TranscodingUrl")))
+            check("its first episode plays with conversion, though the stream URLs name an outdated LAN IP",
+                  bool(play(parts[0]["Id"], "aac").get("TranscodingUrl")))
+            direct = play(parts[0]["Id"], "aac,ac3")
+            status, body, _ = fetch(direct.get("Path") or "", "bytes=0-99")
+            check("direct play also works with the outdated LAN IP", (status, body) == (206, original[:100]), (status, direct.get("Path")))
+    set_state()
 
     counts = len(items("Movie")), len(items("Series"))
     stamp = {f: f.stat().st_mtime_ns for f in library.rglob("*") if f.suffix in (".nfo", ".strm")}

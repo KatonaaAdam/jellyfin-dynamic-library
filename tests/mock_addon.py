@@ -95,7 +95,9 @@ class Handler(BaseHTTPRequestHandler):
         rest = self.path[len(f"/api/{KEY}"):]
         match = re.fullmatch(r"/stream/(?:movie|series)/(tt\d+)(?::\d+:\d+)?\.json", rest)
         if match and match[1] in STREAMED:  # StremHU Source layout
-            base = f"http://127.0.0.1:{self.server.server_port}/api/{KEY}"
+            # stale_host: like StremHU Source after the machine's LAN IP changed and HOST_IP did not
+            host = "192.168.250.250" if state.get("stale_host") else "127.0.0.1"
+            base = f"http://{host}:{self.server.server_port}/api/{KEY}"
             return self.send(200, {"streams": [
                 {"name": "1080p", "description": "test", "url": f"{base}/video/one", "externalUrl": None,
                  "behaviorHints": {"notWebReady": True, "filename": "film.mkv", "bingeGroup": None}},
