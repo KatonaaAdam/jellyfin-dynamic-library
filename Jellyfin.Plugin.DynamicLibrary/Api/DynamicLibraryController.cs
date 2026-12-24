@@ -54,7 +54,7 @@ public class DynamicLibraryController : ControllerBase
     [AllowAnonymous]
     [ApiExplorerSettings(IgnoreApi = true)]
     public ActionResult GetSource([FromRoute] string mediaSourceId) =>
-        _preparation.GetStreamUrl(mediaSourceId) is { } url ? Redirect(StreamProxyService.ForServer(url)) : NotFound();
+        _preparation.GetStreamUrl(Path.GetFileNameWithoutExtension(mediaSourceId)) is { } url ? Redirect(StreamProxyService.ForServer(url)) : NotFound();
 
     /// <summary>
     /// Streams an addon stream to a client through Jellyfin. The token comes from a PlaybackInfo answer;
@@ -137,9 +137,10 @@ public class DynamicLibraryController : ControllerBase
     public async Task<IActionResult> GetSubtitleVtt(
         [FromRoute] Guid itemId,
         [FromRoute] string languageCode,
+        [FromQuery] double? fps,
         CancellationToken cancellationToken)
     {
-        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, cancellationToken);
+        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, fps, cancellationToken);
         if (content == null)
         {
             _logger.LogInformation("[DynamicLibrary] Subtitle not found: {ItemId}, {Language}", itemId, languageCode);
@@ -162,9 +163,10 @@ public class DynamicLibraryController : ControllerBase
     public async Task<IActionResult> GetSubtitleJs(
         [FromRoute] Guid itemId,
         [FromRoute] string languageCode,
+        [FromQuery] double? fps,
         CancellationToken cancellationToken)
     {
-        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, cancellationToken);
+        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, fps, cancellationToken);
         if (content == null)
         {
             _logger.LogInformation("[DynamicLibrary] Subtitle not found: {ItemId}, {Language}", itemId, languageCode);

@@ -4,6 +4,7 @@ using Jellyfin.Plugin.DynamicLibrary.Providers;
 using Jellyfin.Plugin.DynamicLibrary.ScheduledTasks;
 using Jellyfin.Plugin.DynamicLibrary.Services;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -51,6 +52,14 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<StreamPreparationService>();
         services.AddSingleton<StreamProxyService>();
         services.AddSingleton<LibraryImportService>();
+
+        // Wrap Jellyfin's keyframe store, so that it also knows the keyframes of prepared streams
+        if (services.LastOrDefault(s => s.ServiceType == typeof(IKeyframeRepository))?.ImplementationType is { } keyframeRepository)
+        {
+            services.AddSingleton<IKeyframeRepository>(p => new StreamKeyframeRepository(
+                (IKeyframeRepository)ActivatorUtilities.CreateInstance(p, keyframeRepository),
+                p.GetRequiredService<IMemoryCache>()));
+        }
 
         // Register filters
         services.AddSingleton<RequestLoggerFilter>();

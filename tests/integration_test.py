@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -203,7 +204,7 @@ try:
     ffmpeg("ffmpeg", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24:duration=40", "-i", work / "sub.srt",
            "-f", "lavfi", "-i", "sine=frequency=400:duration=40", "-f", "lavfi", "-i", "sine=frequency=1500:duration=40",
            "-map", "0:v", "-map", "1:s", "-map", "2:a", "-map", "3:a", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-           "-g", "48", "-c:s", "srt", "-c:a", "ac3", "-ac", "2", "-metadata:s:a:0", "language=hun", "-metadata:s:a:1", "language=eng",
+           "-g", "250", "-sc_threshold", "0", "-c:s", "srt", "-c:a", "ac3", "-ac", "2", "-metadata:s:a:0", "language=hun", "-metadata:s:a:1", "language=eng",
            "-disposition:a:0", "default", "-disposition:a:1", "0", work / "film.mkv")
     config = call(f"/Plugins/{PLUGIN}/Configuration")
     config.update(StreamProvider="AIOStreams", AIOStreamsUrl=f"http://127.0.0.1:8098/api/{KEY}/manifest.json")
@@ -218,6 +219,20 @@ try:
     check("AC3 is converted for a player without AC3", not source["SupportsDirectPlay"] and bool(source.get("TranscodingUrl")))
     result = first_segment(source["TranscodingUrl"])
     check("player receives H.264 with the Hungarian track as AAC", result == (["aac", "h264"], 400), result)
+    # Resuming: a segment must start at the time the playlist announces, or the player's clock and the subtitles are off
+    url = urllib.parse.urljoin(source["TranscodingUrl"], next(
+        l for l in call(source["TranscodingUrl"], raw=True).decode().splitlines() if l and not l.startswith("#")))
+    lines = call(url, raw=True).decode().splitlines()
+    lengths = [float(l[8:].split(",")[0]) for l in lines if l.startswith("#EXTINF:")]
+    check("playlist follows the keyframes of the film", [round(l, 1) for l in lengths[:3]] == [10.4, 10.4, 10.4], lengths)
+
+    def start(segment):
+        (work / "part.ts").write_bytes(call(urllib.parse.urljoin(url, [l for l in lines if l and not l.startswith("#")][segment]), raw=True))
+        return float(ffmpeg("ffprobe", "-select_streams", "v", "-show_entries", "stream=start_time", "-of", "csv=p=0",
+                            work / "part.ts").decode().split()[0].strip(","))
+
+    resumed = start(2) - start(0)
+    check("a resumed film starts at the announced time", abs(resumed - sum(lengths[:2])) < 0.1, (resumed, sum(lengths[:2])))
     english = play(film, "aac", MediaSourceId=version[0]["Id"], AudioStreamIndex=3)
     result = first_segment(english["TranscodingUrl"])
     check("switching to the English track works", result == (["aac", "h264"], 1500), result)
@@ -233,6 +248,23 @@ try:
     status, body, final = fetch(stream, "bytes=0-99")
     check("the stream endpoint serves the film instead of redirecting to the addon", (status, body, final) == (206, original[:100], stream),
           (status, len(body), final))
+    # A subtitle timed for the 25 fps release of a film drifts minutes away on a 24 fps copy unless it is converted
+    subtitles = work / "subtitles"
+    subtitles.mkdir()
+    config = call(f"/Plugins/{PLUGIN}/Configuration")
+    call(f"/Plugins/{PLUGIN}/Configuration", {**config, "SubtitleCachePath": str(subtitles)})
+    cue = "WEBVTT\n\nNOTE fps=25\n\n1\n01:36:00.000 --> 01:36:02.400\nAt 00:00:10.000\n"
+    (subtitles / f"{uuid.UUID(film)}_hu.vtt").write_text(cue, "utf-8", newline="\n")
+
+    def subtitle(suffix):
+        return call(f"/DynamicLibrary/Subtitles/{film}/hu.{suffix}", raw=True).decode()
+
+    text = subtitle("vtt?fps=24")
+    check("25 fps subtitle is converted for a 24 fps video", "01:40:00.000 --> 01:40:02.500\nAt 00:00:10.000" in text, text)
+    event = json.loads(subtitle("js?fps=23.976025"))["TrackEvents"][0]
+    check("the web player's format is converted too", abs(event["StartPositionTicks"] / 1e7 - 5760 * 25 / 23.976) < 0.1, event)
+    check("subtitle stays as it is for a 25 fps video and for an unknown frame rate",
+          all("01:36:00.000 --> 01:36:02.400" in subtitle(s) for s in ("vtt?fps=25", "vtt?fps=30", "vtt")))
     check("playing without choosing a version works", bool(play(film, "aac").get("TranscodingUrl")))
     episode = next(e for e in items("Episode", Limit=200) if e.get("ParentIndexNumber") == 1 and e.get("IndexNumber") == 1)
     # Most synced episodes on a real server have no air date

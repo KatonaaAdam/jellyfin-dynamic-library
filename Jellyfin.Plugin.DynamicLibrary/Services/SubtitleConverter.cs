@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -14,6 +15,15 @@ public static partial class SubtitleConverter
 
     [GeneratedRegex(@"(\d{2}:\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}\.\d{3})[^\n]*\n([\s\S]*?)(?=\n\n|\n*$)", RegexOptions.Compiled)]
     private static partial Regex VttCueRegex();
+
+    [GeneratedRegex(@"^NOTE fps=([\d.]+)", RegexOptions.Multiline)]
+    private static partial Regex FpsNoteRegex();
+
+    [GeneratedRegex(@"^\d{2}:\d{2}:\d{2}\.\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}\.\d{3}", RegexOptions.Multiline)]
+    private static partial Regex VttTimingLineRegex();
+
+    [GeneratedRegex(@"\d{2}:\d{2}:\d{2}\.\d{3}")]
+    private static partial Regex VttTimestampRegex();
 
     [GeneratedRegex(@"\{\\[^}]*\}")]
     private static partial Regex AssOverrideTagRegex();
@@ -60,6 +70,53 @@ public static partial class SubtitleConverter
 
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Add a note with the frame rate the subtitle was timed for, so it is still known after a restart.
+    /// </summary>
+    public static string AddFps(string vttContent, double fps)
+    {
+        var header = vttContent.IndexOf('\n', StringComparison.Ordinal) + 1;
+        return fps > 0 && header > 0
+            ? vttContent.Insert(header, FormattableString.Invariant($"\nNOTE fps={fps}\n"))
+            : vttContent;
+    }
+
+    /// <summary>
+    /// Read the note written by <see cref="AddFps"/>; 0 when there is none.
+    /// </summary>
+    public static double ReadFps(string vttContent)
+    {
+        var match = FpsNoteRegex().Match(vttContent);
+        return match.Success && double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var fps) ? fps : 0;
+    }
+
+    /// <summary>
+    /// Get the factor that turns the times of a subtitle made for one frame rate into those of a video with another.
+    /// Only the 25 fps (PAL) release of a film runs at a different speed than the rest; 29.97 fps repeats frames instead.
+    /// 23.976 and 24 are treated as the same, because subtitles are often labelled with the wrong one of the two.
+    /// </summary>
+    public static double GetTimeScale(double subtitleFps, double videoFps)
+    {
+        var from = PlaybackFps(subtitleFps);
+        var to = PlaybackFps(videoFps);
+        return from > 0 && to > 0 && (from == 25) != (to == 25) ? from / to : 1;
+    }
+
+    /// <summary>
+    /// Multiply every cue time by the factor.
+    /// </summary>
+    public static string ScaleTimes(string vttContent, double factor) =>
+        VttTimingLineRegex().Replace(vttContent, line => VttTimestampRegex().Replace(line.Value, time =>
+            TimeSpan.FromTicks((long)(ParseVttTimestamp(time.Value) * factor)).ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture)));
+
+    private static double PlaybackFps(double fps) => fps switch
+    {
+        > 24.9 and < 25.1 or > 49.9 and < 50.1 => 25,
+        > 23.99 and < 24.1 => 24,
+        > 23.9 and < 24 or > 29.9 and < 29.98 or > 59.9 and < 59.95 => 24000.0 / 1001,
+        _ => 0
+    };
 
     /// <summary>
     /// Get ISO 639-1 language code from ISO 639-2 or other formats.

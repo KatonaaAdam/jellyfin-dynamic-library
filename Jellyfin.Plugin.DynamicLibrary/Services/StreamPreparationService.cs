@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.MediaEncoding.Keyframes;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -30,6 +31,9 @@ public class StreamPreparationService
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMinutes(3);
 
     // Clients give up on PlaybackInfo after about 30 s (the Android TV app does), so answer well before
+    // The index is at the end of the file, which a slow torrent may not deliver soon; playback works without it
+    private static readonly TimeSpan KeyframeTimeout = TimeSpan.FromSeconds(12);
+
     private static readonly TimeSpan ClientWait = TimeSpan.FromSeconds(20);
 
     // Running probes by source id: a retry joins the probe instead of starting over
@@ -39,6 +43,7 @@ public class StreamPreparationService
     private readonly IUserManager _userManager;
     private readonly ILibraryManager _libraryManager;
     private readonly IServerApplicationHost _appHost;
+    private readonly IHttpClientFactory _httpClientFactory;
     private readonly IMemoryCache _cache;
     private readonly ILogger<StreamPreparationService> _logger;
 
@@ -47,6 +52,7 @@ public class StreamPreparationService
         IUserManager userManager,
         ILibraryManager libraryManager,
         IServerApplicationHost appHost,
+        IHttpClientFactory httpClientFactory,
         IMemoryCache cache,
         ILogger<StreamPreparationService> logger)
     {
@@ -54,6 +60,7 @@ public class StreamPreparationService
         _userManager = userManager;
         _libraryManager = libraryManager;
         _appHost = appHost;
+        _httpClientFactory = httpClientFactory;
         _cache = cache;
         _logger = logger;
     }
@@ -128,7 +135,18 @@ public class StreamPreparationService
         // Embedded subtitles are left out: extracting them would mean downloading the whole file first
         var nextIndex = stream.MediaStreams.Max(s => s.Index) + 1;
         var external = source.MediaStreams.Where(s => s.Type == MediaStreamType.Subtitle).ToList();
-        external.ForEach(s => s.Index = nextIndex++);
+        var video = stream.MediaStreams.FirstOrDefault(s => s.Type == MediaStreamType.Video);
+        var fps = video?.RealFrameRate ?? video?.AverageFrameRate;
+        foreach (var subtitle in external)
+        {
+            subtitle.Index = nextIndex++;
+            if (fps > 0 && subtitle.DeliveryUrl?.StartsWith("/DynamicLibrary/Subtitles/", StringComparison.Ordinal) == true)
+            {
+                // Lets the subtitle endpoint match the timing to this video
+                subtitle.DeliveryUrl += FormattableString.Invariant($"?fps={fps}");
+            }
+        }
+
         source.MediaStreams = stream.MediaStreams.Where(s => s.Type != MediaStreamType.Subtitle).Concat(external).ToList();
         source.DefaultAudioStreamIndex = source.GetDefaultAudioStream(null)?.Index;
 
@@ -156,7 +174,8 @@ public class StreamPreparationService
                     Id = id,
                     Name = item.Name,
                     // The addon URL holds the user's key and Jellyfin logs ffmpeg's input, so ffmpeg gets a redirect
-                    Path = LocalUrl(id),
+                    // Jellyfin only asks for the keyframes of files named .mkv
+                    Path = LocalUrl(id) + (stream.HasKeyframes ? ".mkv" : string.Empty),
                     Protocol = MediaProtocol.Http,
                     Container = stream.Container,
                     IsRemote = true,
@@ -214,7 +233,8 @@ public class StreamPreparationService
                 Container = info.Container ?? source.Container,
                 RunTimeTicks = info.RunTimeTicks,
                 Bitrate = info.Bitrate,
-                MediaStreams = info.MediaStreams
+                MediaStreams = info.MediaStreams,
+                HasKeyframes = await ReadKeyframesAsync(item, source, info, timeout.Token)
             };
 
             // Cached here too, so a retry finds it when the client that started the probe has left
@@ -230,6 +250,45 @@ public class StreamPreparationService
         finally
         {
             _probes.TryRemove(source.Id, out _);
+        }
+    }
+
+    /// <summary>
+    /// Reads the keyframes of an MKV stream for Jellyfin's playlists. Returns whether they are known.
+    /// </summary>
+    private async Task<bool> ReadKeyframesAsync(BaseItem item, MediaSourceInfo source, MediaInfo info, CancellationToken cancellationToken)
+    {
+        if (info.Container?.Contains("mkv", StringComparison.OrdinalIgnoreCase) != true || info.RunTimeTicks is not > 0)
+        {
+            return false;
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(KeyframeTimeout);
+        try
+        {
+            var keyframes = await MatroskaCueReader.ReadAsync(
+                _httpClientFactory.CreateClient(StreamProxyService.HttpClientName),
+                StreamProxyService.ForServer(source.Path),
+                timeout.Token);
+            _logger.LogInformation("[DynamicLibrary] {Name}: {Count} keyframes in the index", item.Name, keyframes.Count);
+            if (keyframes.Count == 0)
+            {
+                return false;
+            }
+
+            // Kept longer than the prepared stream, whose lifetime restarts at every playback
+            var data = new KeyframeData(Math.Max(info.RunTimeTicks.Value, keyframes[^1]), keyframes);
+            StreamKeyframeRepository.Store(_cache, source.Id, data, TimeSpan.FromDays(7));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "[DynamicLibrary] Could not read the keyframes of {Name}, subtitles may be off after resuming: {Error}",
+                item.Name,
+                ex.Message);
+            return false;
         }
     }
 
@@ -311,5 +370,7 @@ public class StreamPreparationService
         public int? Bitrate { get; init; }
 
         public IReadOnlyList<MediaStream> MediaStreams { get; init; } = Array.Empty<MediaStream>();
+
+        public bool HasKeyframes { get; init; }
     }
 }

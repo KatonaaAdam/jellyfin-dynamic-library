@@ -212,6 +212,12 @@ public class SubtitleService
                 continue;
             }
 
+            var candidates = results
+                .Where(r => r.Attributes.Language.Equals(language, StringComparison.OrdinalIgnoreCase) && r.Attributes.Files.Count > 0)
+                .OrderBy(r => r.Attributes.MachineTranslated == true)
+                .ThenByDescending(r => r.Attributes.DownloadCount)
+                .ToList();
+
             // Process each result for this language
             for (var i = 0; i < humanResults.Count; i++)
             {
@@ -237,7 +243,9 @@ public class SubtitleService
                         LanguageCode = maxPerLanguage > 1 ? $"{language}_{i}" : language,
                         FilePath = filePath,
                         CachedAt = File.GetLastWriteTimeUtc(filePath),
-                        HearingImpaired = result.Attributes.HearingImpaired ?? false
+                        HearingImpaired = result.Attributes.HearingImpaired ?? false,
+                        Fps = result.Attributes.Fps,
+                        Candidates = candidates
                     });
                     continue;
                 }
@@ -251,7 +259,7 @@ public class SubtitleService
                 }
 
                 // Convert SRT to WebVTT
-                var vttContent = SubtitleConverter.SrtToWebVtt(srtContent);
+                var vttContent = SubtitleConverter.AddFps(SubtitleConverter.SrtToWebVtt(srtContent), result.Attributes.Fps);
 
                 // Save to disk
                 try
@@ -271,7 +279,9 @@ public class SubtitleService
                     LanguageCode = maxPerLanguage > 1 ? $"{language}_{i}" : language,
                     FilePath = filePath,
                     CachedAt = DateTime.UtcNow,
-                    HearingImpaired = result.Attributes.HearingImpaired ?? false
+                    HearingImpaired = result.Attributes.HearingImpaired ?? false,
+                    Fps = result.Attributes.Fps,
+                    Candidates = candidates
                 });
 
                 _logger.LogDebug("[SubtitleService] Downloaded and converted subtitle: {Language} ({Index})", language, i + 1);
@@ -279,6 +289,68 @@ public class SubtitleService
         }
 
         return subtitles;
+    }
+
+    /// <summary>
+    /// Get the WebVTT content for a cached subtitle, timed for a video with the given frame rate.
+    /// A subtitle made for another playback speed is replaced by a matching one, or else its times are converted.
+    /// </summary>
+    public async Task<string?> GetSubtitleContentAsync(Guid itemId, string languageCode, double? videoFps, CancellationToken cancellationToken = default)
+    {
+        var content = await GetSubtitleContentAsync(itemId, languageCode, cancellationToken);
+        if (content == null || videoFps is not > 0)
+        {
+            return content;
+        }
+
+        var subtitle = _itemCache.GetSubtitle(itemId, languageCode);
+        var fps = SubtitleConverter.ReadFps(content);
+        if (fps <= 0)
+        {
+            fps = subtitle?.Fps ?? 0;
+        }
+
+        var scale = SubtitleConverter.GetTimeScale(fps, videoFps.Value);
+        if (scale == 1)
+        {
+            _logger.LogInformation("[SubtitleService] Subtitle {Language} of {ItemId} used as is: made for {Fps} fps, video has {VideoFps}",
+                languageCode, itemId, fps, videoFps);
+            return content;
+        }
+
+        var match = subtitle?.Candidates.FirstOrDefault(c => c.Attributes.MachineTranslated != true
+            && c.Attributes.ForeignPartsOnly != true
+            && c.Attributes.Fps > 0
+            && SubtitleConverter.GetTimeScale(c.Attributes.Fps, fps) != 1
+            && SubtitleConverter.GetTimeScale(c.Attributes.Fps, videoFps.Value) == 1);
+        if (match != null)
+        {
+            var fileId = match.Attributes.Files[0].FileId;
+            var path = Path.Combine(GetSubtitleCachePath(), $"{itemId}_{fileId}.vtt");
+            try
+            {
+                if (!File.Exists(path) && await _openSubtitlesClient.DownloadSubtitleAsync(fileId, cancellationToken) is { Length: > 0 } srt)
+                {
+                    var vtt = SubtitleConverter.AddFps(SubtitleConverter.SrtToWebVtt(srt), match.Attributes.Fps);
+                    await File.WriteAllTextAsync(path, vtt, cancellationToken);
+                }
+
+                if (File.Exists(path))
+                {
+                    _logger.LogInformation("[SubtitleService] Subtitle {Language} of {ItemId} is for {Fps} fps, using another one made for {VideoFps}",
+                        languageCode, itemId, fps, videoFps);
+                    return await File.ReadAllTextAsync(path, cancellationToken);
+                }
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "[SubtitleService] Could not store the matching subtitle: {Path}", path);
+            }
+        }
+
+        _logger.LogInformation("[SubtitleService] Subtitle {Language} of {ItemId} converted from {Fps} to {VideoFps} fps",
+            languageCode, itemId, fps, videoFps);
+        return SubtitleConverter.ScaleTimes(content, scale);
     }
 
     /// <summary>

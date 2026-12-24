@@ -141,6 +141,8 @@ TMDB metadata is fetched in a single API call using `append_to_response` (credit
 - Fetches subtitles from OpenSubtitles for virtual items
 - Supports multiple languages
 - Caches subtitles locally for performance
+- Matches the timing to the video: a subtitle made for the 25 fps release of a film would run minutes ahead on a 24 fps
+  copy, so one made for the right speed is used, or else the times are converted
 
 ### Language Override
 - Display metadata in your preferred language
@@ -533,6 +535,13 @@ from the plugin page applies them right away.
 1. Verify OpenSubtitles API key is correct
 2. Check that the language codes in `SubtitleLanguages` are valid ISO 639-1 codes
 3. Subtitles may not be available for all content
+
+### Subtitles Out of Sync
+1. The log line `Subtitle hu of <item> ...` shows the frame rate the subtitle was made for, the video's, and what was done
+2. `made for 0 fps` means OpenSubtitles does not know it, so the timing is left alone; a wrong value there cannot be detected
+3. Off by a few seconds only after resuming in a browser: look for `keyframes in the index` in the log. Without them (non-MKV
+   files, or a source too slow to deliver the index) Jellyfin announces wrong segment times; starting from the beginning helps
+4. Subtitles embedded in the video file are not offered, because reading them means downloading the whole file first
 
 ## Support
 

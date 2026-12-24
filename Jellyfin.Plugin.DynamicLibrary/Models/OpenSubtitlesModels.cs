@@ -207,4 +207,10 @@ public class CachedSubtitle
     public string FilePath { get; set; } = string.Empty;
     public DateTime CachedAt { get; set; }
     public bool HearingImpaired { get; set; }
+
+    /// <summary>Gets or sets the frame rate the subtitle was timed for (0 = unknown).</summary>
+    public double Fps { get; set; }
+
+    /// <summary>Gets or sets the search results in this language, best first.</summary>
+    public List<OpenSubtitlesResult> Candidates { get; set; } = new();
 }
