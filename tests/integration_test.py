@@ -265,6 +265,8 @@ try:
     check("the web player's format is converted too", abs(event["StartPositionTicks"] / 1e7 - 5760 * 25 / 23.976) < 0.1, event)
     check("subtitle stays as it is for a 25 fps video and for an unknown frame rate",
           all("01:36:00.000 --> 01:36:02.400" in subtitle(s) for s in ("vtt?fps=25", "vtt?fps=30", "vtt")))
+    check("25 fps subtitle is converted when it fits the video's length", "01:40:00.000 -->" in subtitle("vtt?fps=24&length=6010"))
+    check("subtitle wrongly labelled 25 fps stays as it is", "01:36:00.000 -->" in subtitle("vtt?fps=24&length=5900"))
     check("playing without choosing a version works", bool(play(film, "aac").get("TranscodingUrl")))
     episode = next(e for e in items("Episode", Limit=200) if e.get("ParentIndexNumber") == 1 and e.get("IndexNumber") == 1)
     # Most synced episodes on a real server have no air date

@@ -144,6 +144,10 @@ public class StreamPreparationService
             {
                 // Lets the subtitle endpoint match the timing to this video
                 subtitle.DeliveryUrl += FormattableString.Invariant($"?fps={fps}");
+                if (stream.RunTimeTicks > 0)
+                {
+                    subtitle.DeliveryUrl += FormattableString.Invariant($"&length={stream.RunTimeTicks.Value / TimeSpan.TicksPerSecond}");
+                }
             }
         }
 

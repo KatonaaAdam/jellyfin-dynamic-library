@@ -294,8 +294,9 @@ public class SubtitleService
     /// <summary>
     /// Get the WebVTT content for a cached subtitle, timed for a video with the given frame rate.
     /// A subtitle made for another playback speed is replaced by a matching one, or else its times are converted.
+    /// OpenSubtitles' frame rate is only the uploader's claim, so it is ignored when the video's length disproves it.
     /// </summary>
-    public async Task<string?> GetSubtitleContentAsync(Guid itemId, string languageCode, double? videoFps, CancellationToken cancellationToken = default)
+    public async Task<string?> GetSubtitleContentAsync(Guid itemId, string languageCode, double? videoFps, double? videoSeconds, CancellationToken cancellationToken = default)
     {
         var content = await GetSubtitleContentAsync(itemId, languageCode, cancellationToken);
         if (content == null || videoFps is not > 0)
@@ -314,6 +315,13 @@ public class SubtitleService
         if (scale == 1)
         {
             _logger.LogInformation("[SubtitleService] Subtitle {Language} of {ItemId} used as is: made for {Fps} fps, video has {VideoFps}",
+                languageCode, itemId, fps, videoFps);
+            return content;
+        }
+
+        if (videoSeconds > 0 && scale > 1 && !SubtitleConverter.FitsAfterScaling(content, scale, videoSeconds.Value))
+        {
+            _logger.LogInformation("[SubtitleService] Subtitle {Language} of {ItemId} used as is: labelled {Fps} fps, but converted to {VideoFps} it would run past the end of the video",
                 languageCode, itemId, fps, videoFps);
             return content;
         }

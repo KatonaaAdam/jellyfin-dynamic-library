@@ -138,9 +138,10 @@ public class DynamicLibraryController : ControllerBase
         [FromRoute] Guid itemId,
         [FromRoute] string languageCode,
         [FromQuery] double? fps,
+        [FromQuery] double? length,
         CancellationToken cancellationToken)
     {
-        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, fps, cancellationToken);
+        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, fps, length, cancellationToken);
         if (content == null)
         {
             _logger.LogInformation("[DynamicLibrary] Subtitle not found: {ItemId}, {Language}", itemId, languageCode);
@@ -164,9 +165,10 @@ public class DynamicLibraryController : ControllerBase
         [FromRoute] Guid itemId,
         [FromRoute] string languageCode,
         [FromQuery] double? fps,
+        [FromQuery] double? length,
         CancellationToken cancellationToken)
     {
-        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, fps, cancellationToken);
+        var content = await _subtitleService.GetSubtitleContentAsync(itemId, languageCode, fps, length, cancellationToken);
         if (content == null)
         {
             _logger.LogInformation("[DynamicLibrary] Subtitle not found: {ItemId}, {Language}", itemId, languageCode);

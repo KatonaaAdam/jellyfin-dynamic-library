@@ -104,6 +104,23 @@ public static partial class SubtitleConverter
     }
 
     /// <summary>
+    /// Whether the cues still fit in a video of the given length after multiplying their times by the factor.
+    /// If not, the subtitle was not made for the frame rate it is labelled with. The last two cues are
+    /// ignored, because uploaders put adverts there, sometimes after the end of the video.
+    /// </summary>
+    public static bool FitsAfterScaling(string vttContent, double factor, double videoSeconds)
+    {
+        var cues = VttTimingLineRegex().Matches(vttContent);
+        if (cues.Count == 0)
+        {
+            return true;
+        }
+
+        var start = ParseVttTimestamp(VttTimestampRegex().Match(cues[Math.Max(0, cues.Count - 3)].Value).Value);
+        return start * factor <= videoSeconds * TimeSpan.TicksPerSecond;
+    }
+
+    /// <summary>
     /// Multiply every cue time by the factor.
     /// </summary>
     public static string ScaleTimes(string vttContent, double factor) =>
