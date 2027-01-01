@@ -1,0 +1,35 @@
+# The Docker part of the system, shown as one application (jellyfin-stremhu) in Docker Desktop.
+# start.bat writes this computer's address to .env, then starts it. After changing stremhu-subtitles:
+#   docker compose up -d --build
+name: jellyfin-stremhu
+
+services:
+  stremhu-source:
+    image: s4pp1/stremhu-source:latest
+    container_name: stremhu-source
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Budapest
+      - HOST_IP=${HOST_IP:?run start.bat, it writes HOST_IP to .env}
+    ports:
+      - "7070:7070"
+      - "26881:26881/tcp"
+      - "26881:26881/udp"
+    volumes:
+      - stremhu-source-data:/app/data
+
+  # Only reads StremHU Source's data and only answers this computer.
+  stremhu-subtitles:
+    build: ./stremhu-subtitles
+    container_name: stremhu-subtitles
+    restart: unless-stopped
+    read_only: true
+    ports:
+      - "127.0.0.1:7071:7071"
+    volumes:
+      - stremhu-source-data:/data:ro
+
+volumes:
+  # Holds the nCore account, settings and downloads. External, so "docker compose down -v" cannot delete it.
+  stremhu-source-data:
+    external: true

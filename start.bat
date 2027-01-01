@@ -1,5 +1,5 @@
 @echo off
-rem Starts whatever is not running yet: Docker Desktop, StremHU Source, Tailscale, Jellyfin.
+rem Starts whatever is not running yet: Docker Desktop, StremHU Source and its subtitle helper, Tailscale, Jellyfin.
 rem Safe to run any time; running services are left alone.
 setlocal
 title Jellyfin + StremHU
@@ -21,18 +21,36 @@ goto tailscale
 :docker_ok
 echo       OK
 
-echo [2/4] StremHU Source...
-rem Docker restarts the container by itself; starting it at the same moment collides on the port,
-rem so step in only if it is still not up after a few tries.
+echo [2/4] StremHU Source and subtitles...
+rem StremHU Source has to know this computer's current network address. Offline, the last one is kept.
+set "IP="
+for /f %%a in ('powershell -NoProfile -Command "(Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address[0].IPAddress" 2^>nul') do set "IP=%%a"
+if not defined IP if not exist "%~dp0.env" set "IP=127.0.0.1"
+if defined IP >"%~dp0.env" echo HOST_IP=%IP%
+rem Docker restarts the containers by itself; starting them at the same moment collides on the port,
+rem so give them a moment first. Compose then only touches what is missing, stopped or changed.
+for /l %%i in (1,1,6) do (
+    curl.exe -sk -m 5 -o nul https://127.0.0.1:7070/ && goto compose
+    ping -n 3 127.0.0.1 >nul
+)
+:compose
+"%DOCKER%" compose --progress quiet -f "%~dp0docker-compose.yaml" up -d
+if errorlevel 1 set "FAILED=1"
 for /l %%i in (1,1,30) do (
     curl.exe -sk -m 5 -o nul https://127.0.0.1:7070/ && goto source_ok
-    if %%i==6 "%DOCKER%" start stremhu-source >nul
     ping -n 3 127.0.0.1 >nul
 )
 echo       ERROR: no answer on port 7070. See: docker logs stremhu-source
 set "FAILED=1"
 goto tailscale
 :source_ok
+for /l %%i in (1,1,10) do (
+    curl.exe -sf -m 5 -o nul http://127.0.0.1:7071/health && goto subtitles_ok
+    ping -n 3 127.0.0.1 >nul
+)
+echo       WARNING: no nCore subtitles, playback works without them. See: docker logs stremhu-subtitles
+goto tailscale
+:subtitles_ok
 echo       OK
 
 :tailscale
@@ -50,7 +68,7 @@ echo       OK
 
 :jellyfin
 echo [4/4] Jellyfin...
-tasklist /fi "imagename eq jellyfin.exe" | find /i "jellyfin.exe" >nul || start "" "%TRAY%"
+tasklist /fi "imagename eq jellyfin.exe" | "%SystemRoot%\System32\find.exe" /i "jellyfin.exe" >nul || start "" "%TRAY%"
 for /l %%i in (1,1,60) do (
     curl.exe -sf -m 5 -o nul http://127.0.0.1:8096/System/Info/Public && goto jellyfin_ok
     ping -n 3 127.0.0.1 >nul

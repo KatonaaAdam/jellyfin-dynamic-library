@@ -43,3 +43,9 @@ PERSISTENT-MEDIA-PLAN.md
 jellyfin-test/
 install-plugin.sh
 DynamicLibrary.xcf
+
+# Written by start.bat
+.env
+
+# Python
+__pycache__/

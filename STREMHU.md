@@ -66,9 +66,11 @@ ezeket nem törli; ha nem kellenek, a Jellyfinben törölheted őket. Ha egy ker
 ## Felirat az nCore-ról
 
 Sok torrentben a videó mellett külön feliratfájl is van, pontosan ahhoz a videóhoz időzítve. Ezt egy kis kiegészítő adja át
-a pluginnak, mert a StremHU Source csak a videókat mutatja meg. Telepítés (utána a Dockerrel együtt indul):
+a pluginnak, mert a StremHU Source csak a videókat mutatja meg. A `start.bat` a StremHU Source-szal együtt indítja, a
+Docker Desktopban mindkettő a `jellyfin-stremhu` alkalmazás alatt van (`docker-compose.yaml`). Ha a
+`stremhu-subtitles` mappa változott, újra kell építeni:
 
-    docker compose -f D:\ADAM\GIT\jellyfin-stremhu-catalog\stremhu-subtitles\docker-compose.yaml up -d --build
+    docker compose -f D:\ADAM\GIT\jellyfin-stremhu-catalog\docker-compose.yaml up -d --build
 
 A lejátszóban „Magyar (nCore)” néven jelenik meg, és magától bekapcsol, kivéve ha a hang is magyar, vagy ha a Jellyfinben
 kikapcsoltad a feliratokat. Ha a torrentben nincs felirat, vagy még nem töltődött le, az OpenSubtitles felirata marad.

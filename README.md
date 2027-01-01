@@ -206,7 +206,8 @@ https://your-aiometadata-instance.com/xxxxx
 
 #### StremHU Source (nCore)
 
-StremHU Source runs in Docker on the Jellyfin machine (`docker-compose.yaml` with `HOST_IP` and port `7070`). Its
+StremHU Source runs in Docker on the Jellyfin machine (`docker-compose.yaml`, port `7070`), together with the
+subtitle helper. `start.bat` sets `HOST_IP` to the current LAN IP (kept in `.env`) and starts both. Its
 addon URL uses a `local-ip.medicmobile.org` host name, a public DNS name that resolves to the IP written in it
 (`192-168-0-11.local-ip.medicmobile.org` → `192.168.0.11`) and comes with a valid HTTPS certificate.
 
@@ -215,7 +216,7 @@ Two addresses matter, and they are set separately:
 | Where | What it controls | Recommended value |
 |---|---|---|
 | Plugin `AIOStreamsUrl` | How Jellyfin reaches StremHU Source | `https://127-0-0-1.local-ip.medicmobile.org:7070/api/<key>/stremio/manifest.json`. Loopback, so it never changes |
-| StremHU Source `HOST_IP` | The host in the stream URLs it returns | The Jellyfin machine's LAN IP |
+| StremHU Source `HOST_IP` | The host in the stream URLs it returns | The Jellyfin machine's LAN IP; `start.bat` keeps it up to date |
 
 Clients never open these stream URLs (see *Stream Proxy*), and Jellyfin reaches them through the `AIOStreamsUrl` host:
 a stream URL with the same scheme and port whose host is a LAN or loopback address, or a `local-ip.medicmobile.org`
@@ -397,7 +398,7 @@ internet. Everything below is needed for playback to work reliably from outside 
 | 1 | Machine stays on and never sleeps | A sleeping machine cannot be reached | *Settings > System > Power*: sleep on power *Never*; on a laptop also set closing the lid to *Do nothing*. Check: `powercfg /query SCHEME_CURRENT SUB_SLEEP STANDBYIDLE` shows `0x00000000` |
 | 2 | Someone is signed in after a restart | The Jellyfin tray app and Docker Desktop start only at sign-in; Windows Update restarts the machine | Sign in after each restart, or enable automatic sign-in |
 | 3 | Jellyfin starts at sign-in | | Jellyfin tray: *Run at startup* (`JellyfinTray` under the `Run` registry key) |
-| 4 | Docker Desktop starts at sign-in | StremHU Source runs in it; the container itself has `restart: unless-stopped` | Docker Desktop *Settings > General > Start Docker Desktop when you sign in*. Check: `docker ps` lists `stremhu-source` after a restart |
+| 4 | Docker Desktop starts at sign-in | StremHU Source runs in it; the container itself has `restart: unless-stopped` | Docker Desktop *Settings > General > Start Docker Desktop when you sign in*. Check: `docker ps` lists `stremhu-source` and `stremhu-subtitles` after a restart |
 | 5 | One network, preferably a cable, with a DHCP reservation | A changing LAN IP confuses LAN clients and StremHU Source (`HOST_IP`) | Router: reserve the machine's IP for its MAC address. Remote playback no longer depends on it (see *Stream Proxy*) |
 | 6 | Upload speed | Every remote viewer is served from the home connection | Measure it (for example speedtest.net). Roughly 8–10 Mbit/s per 1080p viewer with transcoding, far more for large original files |
 
