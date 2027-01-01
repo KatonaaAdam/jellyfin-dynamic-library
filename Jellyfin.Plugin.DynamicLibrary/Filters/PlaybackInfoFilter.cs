@@ -1551,7 +1551,7 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
             var filename = stream.BehaviorHints?.Filename;
 
             // Store mapping so we can resolve it later
-            _itemCache.StoreAIOStreamsMapping(sourceId, item.Id, stream.Url, filename);
+            _itemCache.StoreAIOStreamsMapping(sourceId, item.Id, stream.Url, filename, stream.BehaviorHints?.BingeGroup);
 
             // Detect container from URL/filename
             var container = StreamContainerHelper.DetectContainer(stream.Url, filename);
@@ -1763,7 +1763,7 @@ public class PlaybackInfoFilter : IAsyncActionFilter, IOrderedFilter
             var sourceId = GenerateAIOStreamsMediaSourceId(stream.Url);
             var filename = stream.BehaviorHints?.Filename;
 
-            _itemCache.StoreAIOStreamsMapping(sourceId, libraryItem.Id, stream.Url, filename);
+            _itemCache.StoreAIOStreamsMapping(sourceId, libraryItem.Id, stream.Url, filename, stream.BehaviorHints?.BingeGroup);
 
             var container = StreamContainerHelper.DetectContainer(stream.Url, filename);
 

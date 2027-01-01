@@ -1,12 +1,15 @@
 """Stand-in for StremHU Catalog: same URL layout (/api/<key>/...), catalogs only, no search, no meta.
 Also a search-only addon like Cinemeta under /search/, and streams like StremHU Source under /api/<key>/stream/.
 
-state.json next to --state controls it at runtime: {"drop": ["tt..."], "fail": false, "empty": false, "rename": {"tt...": "New name"}}
+state.json next to --state controls it at runtime: {"drop": ["tt..."], "fail": false, "empty": false, "rename": {"tt...": "New name"},
+"no_index": the end of the video does not arrive, "no_video": none of it does, like a slow torrent}
 """
 import argparse
 import json
 import re
+import time
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -63,7 +66,12 @@ class Handler(BaseHTTPRequestHandler):
     def send_video(self, path):
         size = path.stat().st_size
         match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
-        start, end = (int(match[1]), int(match[2] or size - 1)) if match else (0, size - 1)
+        start, end = (int(match[1]), min(int(match[2] or size - 1), size - 1)) if match else (0, size - 1)
+        for _ in range(600):
+            state = json.loads(self.state_path.read_text("utf-8") or "{}") if self.state_path.exists() else {}
+            if not state.get("no_video") and not (state.get("no_index") and start > size // 2):
+                break
+            time.sleep(0.1)
         self.send_response(206 if match else 200)
         self.send_header("Content-Type", "video/x-matroska")
         self.send_header("Accept-Ranges", "bytes")
@@ -99,10 +107,10 @@ class Handler(BaseHTTPRequestHandler):
             host = "192.168.250.250" if state.get("stale_host") else "127.0.0.1"
             base = f"http://{host}:{self.server.server_port}/api/{KEY}"
             return self.send(200, {"streams": [
-                {"name": "1080p", "description": "test", "url": f"{base}/video/one", "externalUrl": None,
-                 "behaviorHints": {"notWebReady": True, "filename": "film.mkv", "bingeGroup": None}},
+                {"name": "1080p", "description": "test", "url": f"{base}/video/one?playback={uuid.uuid4()}", "externalUrl": None,
+                 "behaviorHints": {"notWebReady": True, "filename": "film.mkv", "bingeGroup": "mock-1"}},
                 {"name": "Hiba", "description": "error row", "url": None, "externalUrl": "http://x", "behaviorHints": None}]})
-        if rest == "/video/one":
+        if rest.split("?")[0] == "/video/one":
             return self.send_video(self.state_path.parent / "film.mkv")
         if rest == "/manifest.json":
             skip = [{"name": "skip"}]

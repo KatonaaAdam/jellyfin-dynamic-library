@@ -52,6 +52,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<StreamPreparationService>();
         services.AddSingleton<StreamProxyService>();
         services.AddSingleton<LibraryImportService>();
+        services.AddHostedService<NextEpisodePreloader>();
 
         // Wrap Jellyfin's keyframe store, so that it also knows the keyframes of prepared streams
         if (services.LastOrDefault(s => s.ServiceType == typeof(IKeyframeRepository))?.ImplementationType is { } keyframeRepository)

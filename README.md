@@ -137,6 +137,11 @@ TMDB metadata is fetched in a single API call using `append_to_response` (credit
 - Configurable audio track options (e.g., "sub,dub")
 - Works with Direct mode URL templates
 
+### Next Episode Preloading
+- While an episode plays, the codecs, index and first 32 MB of the next one are fetched from the same release
+- Starts only after the current episode is completely read (or at 80% when it plays without conversion)
+- Needs an addon that sends `bingeGroup`, such as StremHU Source
+
 ### Automatic Subtitles
 - Fetches subtitles from OpenSubtitles for virtual items
 - Supports multiple languages
@@ -540,8 +545,9 @@ from the plugin page applies them right away.
 1. The log line `Subtitle hu of <item> ...` shows the frame rate the subtitle was made for, the video's, and what was done
 2. `made for 0 fps` means OpenSubtitles does not know it, so the timing is left alone; a wrong value is
    noticed only if the converted subtitle would run past the end of the video (`labelled 25 fps, but ...` in the log)
-3. Off by a few seconds only after resuming in a browser: look for `keyframes in the index` in the log. Without them (non-MKV
-   files, or a source too slow to deliver the index) Jellyfin announces wrong segment times; starting from the beginning helps
+3. Off by a few seconds only after seeking or resuming in a browser: look for `keyframes in the index` in the log. Until it
+   appears (slow source) or without it (non-MKV files) Jellyfin announces wrong segment times. Reading goes on in the
+   background, so stopping and starting again helps once the line is there
 4. Subtitles embedded in the video file are not offered, because reading them means downloading the whole file first
 
 ## Support

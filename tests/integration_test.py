@@ -274,6 +274,58 @@ try:
     call(f"/Items/{episode['Id']}", {**dto, "PremiereDate": None})
     check("episode air date removed", not call(f"/Users/{user}/Items/{episode['Id']}").get("PremiereDate"))
     check("synced episode without air date plays from the source", bool(play(episode["Id"], "aac").get("TranscodingUrl")))
+    # A slow torrent delivers the index, at the end of the file, long after the start
+    season = {e["IndexNumber"]: e["Id"] for e in items("Episode", Limit=200) if e.get("ParentIndexNumber") == 1}
+
+    def versions(item):
+        return call(f"/Users/{user}/Items/{item}")["MediaSources"]
+
+    def segment_lengths(source):
+        master = source["TranscodingUrl"]
+        media = urllib.parse.urljoin(master, next(l for l in call(master, raw=True).decode().splitlines() if l and not l.startswith("#")))
+        return [round(float(l[8:].split(",")[0]), 1) for l in call(media, raw=True).decode().splitlines() if l.startswith("#EXTINF:")]
+
+    set_state(no_index=True)
+    chosen, began = versions(season[4])[0]["Id"], time.time()
+    source = play(season[4], "aac", MediaSourceId=chosen)
+    check("an episode starts without waiting long for a late index", bool(source.get("TranscodingUrl")) and time.time() - began < 20, round(time.time() - began, 1))
+    check("without the index the segment lengths are a guess", segment_lengths(source)[0] != 10.4, segment_lengths(source)[:3])
+    set_state()
+    time.sleep(3)
+    check("starting the same version again uses the index that came late", segment_lengths(play(season[4], "aac", MediaSourceId=chosen))[:2] == [10.4, 10.4])
+    fresh = versions(season[4])[0]["Id"]
+    check("the addon gives the same file a new id", fresh != chosen)
+    set_state(no_video=True)
+    began = time.time()
+    source = play(season[4], "aac", MediaSourceId=fresh)
+    check("the same file under a new id is recognised", segment_lengths(source)[:2] == [10.4, 10.4] and time.time() - began < 5, round(time.time() - began, 1))
+    # The next episode is fetched while the current one plays, but not before that is completely read
+    set_state()
+    current = versions(season[1])[0]["Id"]
+    info = call(f"/Items/{season[1]}/PlaybackInfo?userId={user}", {"UserId": user, "DeviceProfile": profile("aac"), "MediaSourceId": current})
+    first_segment(info["MediaSources"][0]["TranscodingUrl"])
+    report = {"ItemId": season[1], "MediaSourceId": current, "PlaySessionId": info["PlaySessionId"], "PlayMethod": "Transcode", "CanSeek": True}
+
+    def server_log():
+        return (work / "server.log").read_text("utf-8", "replace")
+
+    call("/Sessions/Playing", {**report, "PositionTicks": 0})
+    time.sleep(3)
+    call("/Sessions/Playing/Progress", {**report, "PositionTicks": 10_000_000})
+    time.sleep(2)
+    check("the next episode is not fetched right at the start", "Preloading" not in server_log())
+    for _ in range(3):
+        call("/Sessions/Playing/Progress", {**report, "PositionTicks": 200_000_000})
+    wait(lambda: "ready to start" in server_log(), 30, "preload")
+    check("the next episode is fetched once", server_log().count("Preloading the start of") == 1)
+    set_state(no_video=True)
+    began = time.time()
+    source = play(season[2], "aac", MediaSourceId=versions(season[2])[0]["Id"])
+    check("the next episode is ready although the source is stuck", segment_lengths(source)[:2] == [10.4, 10.4] and time.time() - began < 5, round(time.time() - began, 1))
+    audio = [(s["Index"], s["Codec"]) for s in source["MediaStreams"] if s["Type"] == "Audio"]
+    check("its audio tracks and default are right", audio == [(2, "ac3"), (3, "ac3")] and source["DefaultAudioStreamIndex"] == 2, (audio, source["DefaultAudioStreamIndex"]))
+    call("/Sessions/Playing/Stopped", {**report, "PositionTicks": 200_000_000})
+    set_state()
     # Titles opened from search become library items, so they get the codec check and audio conversion
     twin = [i["Name"] for i in items("Series", searchTerm="breaking")]
     check("search shows the library series found by its English title", twin == ["Breaking Bad – Totál szívás"], twin)

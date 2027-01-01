@@ -24,6 +24,11 @@ namespace Jellyfin.Plugin.DynamicLibrary.Services;
 public class StreamPreparationService
 {
     private const string CachePrefix = "prepared_stream:";
+    private const string ContentPrefix = "prepared_content:";
+    private const string ReleasePrefix = "prepared_release:";
+
+    // About a minute of video, enough to start while the torrent gets going
+    private const int PreloadSize = 32 * 1024 * 1024;
 
     // Must outlast a paused film: Jellyfin looks the source up again when it restarts a conversion
     private static readonly TimeSpan CacheDuration = TimeSpan.FromHours(12);
@@ -34,10 +39,13 @@ public class StreamPreparationService
     // The index is at the end of the file, which a slow torrent may not deliver soon; playback works without it
     private static readonly TimeSpan KeyframeTimeout = TimeSpan.FromSeconds(12);
 
+    private static readonly TimeSpan IndexReadTimeout = TimeSpan.FromMinutes(10);
+
     private static readonly TimeSpan ClientWait = TimeSpan.FromSeconds(20);
 
-    // Running probes by source id: a retry joins the probe instead of starting over
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<PreparedStream?>> _probes = new();
+    // Running reads by content key: a retry joins the running one instead of starting over
+    private readonly Dictionary<string, Task<PreparedStream?>> _probes = new();
+    private readonly Dictionary<string, Task<PreparedStream>> _indexReads = new();
 
     private readonly IMediaEncoder _mediaEncoder;
     private readonly IUserManager _userManager;
@@ -45,6 +53,7 @@ public class StreamPreparationService
     private readonly IServerApplicationHost _appHost;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IMemoryCache _cache;
+    private readonly DynamicItemCache _itemCache;
     private readonly ILogger<StreamPreparationService> _logger;
 
     public StreamPreparationService(
@@ -54,6 +63,7 @@ public class StreamPreparationService
         IServerApplicationHost appHost,
         IHttpClientFactory httpClientFactory,
         IMemoryCache cache,
+        DynamicItemCache itemCache,
         ILogger<StreamPreparationService> logger)
     {
         _mediaEncoder = mediaEncoder;
@@ -62,6 +72,7 @@ public class StreamPreparationService
         _appHost = appHost;
         _httpClientFactory = httpClientFactory;
         _cache = cache;
+        _itemCache = itemCache;
         _logger = logger;
     }
 
@@ -77,22 +88,20 @@ public class StreamPreparationService
             return response;
         }
 
-        // While a probe runs the cache only holds the stream URL (for the redirect endpoint), no codecs
-        var firstUse = !_cache.TryGetValue<PreparedStream>(CachePrefix + source.Id, out var stream)
-            || stream == null || stream.MediaStreams.Count == 0;
-        if (firstUse)
+        var ids = _cache.GetOrCreate(CachePrefix + item.Id.ToString("N"), e =>
+        {
+            e.SlidingExpiration = CacheDuration;
+            return new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        })!;
+        var firstUse = !ids.ContainsKey(source.Id);
+        var mapping = _itemCache.GetAIOStreamsMapping(source.Id);
+        var content = ContentKey(source.Id, mapping);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        if (!_cache.TryGetValue<PreparedStream>(ContentPrefix + content, out var stream) || stream == null)
         {
             // Not tied to the request: when the client gives up, the probe goes on and the retry uses it
-            var probe = _probes.GetOrAdd(source.Id, _ => ProbeAsync(item, source));
-            try
-            {
-                await Task.WhenAny(probe, Task.Delay(ClientWait, context.HttpContext.RequestAborted));
-            }
-            catch (OperationCanceledException)
-            {
-                // The client left; the probe carries on
-            }
-
+            var probe = Join(_probes, content, () => ProbeAsync(item, source, content));
+            await WaitAsync(probe, ClientWait, context.HttpContext.RequestAborted);
             if (!probe.IsCompleted)
             {
                 _logger.LogInformation(
@@ -102,9 +111,6 @@ public class StreamPreparationService
             }
 
             stream = await probe;
-
-            // In case the probe finished before it was registered
-            _probes.TryRemove(new KeyValuePair<string, Task<PreparedStream?>>(source.Id, probe));
         }
 
         if (stream == null)
@@ -112,14 +118,39 @@ public class StreamPreparationService
             return response;
         }
 
-        // Kept under the same key for GetSources and the redirect endpoint
-        _cache.Set(CachePrefix + source.Id, stream, CacheDuration);
-        var ids = _cache.GetOrCreate(CachePrefix + item.Id.ToString("N"), e =>
+        if (stream.Keyframes == null)
         {
-            e.SlidingExpiration = CacheDuration;
-            return new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
-        })!;
+            // Goes on in the background when it takes too long, so that the next start has it
+            var index = Join(_indexReads, content, () => ReadKeyframesAsync(item, source.Path, content, stream));
+            var left = ClientWait - waited.Elapsed;
+            await WaitAsync(index, left < KeyframeTimeout ? left : KeyframeTimeout, context.HttpContext.RequestAborted);
+            if (index.IsCompleted)
+            {
+                stream = await index;
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "[DynamicLibrary] The keyframes of {Name} are not available yet, subtitles may be off after seeking or resuming",
+                    item.Name);
+            }
+        }
+
+        // The addon gives the same file a new URL, and so a new id, every time it is asked
+        stream = stream with { Url = source.Path };
+        if (stream.HasKeyframes)
+        {
+            // Kept longer than the prepared stream, whose lifetime restarts at every playback
+            StreamKeyframeRepository.Store(_cache, source.Id, stream.Keyframes!, TimeSpan.FromDays(7));
+        }
+
+        // Kept by source id for GetSources and the redirect endpoint
+        _cache.Set(CachePrefix + source.Id, stream, CacheDuration);
         ids[source.Id] = 0;
+        if (!string.IsNullOrEmpty(mapping?.Release))
+        {
+            _cache.Set(ReleasePrefix + item.Id.ToString("N"), mapping.Release, CacheDuration);
+        }
 
         // Jellyfin builds the seek bar and progress from the library item's runtime
         if (stream.RunTimeTicks > 0 && item.RunTimeTicks != stream.RunTimeTicks)
@@ -205,7 +236,98 @@ public class StreamPreparationService
     private string LocalUrl(string id) =>
         $"{_appHost.GetApiUrlForLocalAccess(allowHttps: false).TrimEnd('/')}/DynamicLibrary/Source/{id}";
 
-    private async Task<PreparedStream?> ProbeAsync(BaseItem item, MediaSourceInfo source)
+    /// <summary>
+    /// Gets the release the item was last played from, or null when the addon does not tell.
+    /// </summary>
+    public string? GetRelease(Guid itemId) =>
+        _cache.TryGetValue<string>(ReleasePrefix + itemId.ToString("N"), out var release) ? release : null;
+
+    /// <summary>
+    /// Reads the codecs, the index and the first part of a source that is likely to be played next.
+    /// Returns whether all of them arrived.
+    /// </summary>
+    public async Task<bool> PreloadAsync(BaseItem item, MediaSourceInfo source, CancellationToken cancellationToken)
+    {
+        var content = ContentKey(source.Id, _itemCache.GetAIOStreamsMapping(source.Id));
+        if (!_cache.TryGetValue<PreparedStream>(ContentPrefix + content, out var stream) || stream == null)
+        {
+            stream = await Join(_probes, content, () => ProbeAsync(item, source, content)).WaitAsync(cancellationToken);
+        }
+
+        if (stream == null)
+        {
+            return false;
+        }
+
+        if (stream.Keyframes == null)
+        {
+            stream = await Join(_indexReads, content, () => ReadKeyframesAsync(item, source.Path, content, stream)).WaitAsync(cancellationToken);
+        }
+
+        // Nothing is kept here: reading makes StremHU Source download and store this part
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(IndexReadTimeout);
+        using var request = new HttpRequestMessage(HttpMethod.Get, StreamProxyService.ForServer(source.Path));
+        request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, PreloadSize - 1);
+        using var response = await _httpClientFactory.CreateClient(StreamProxyService.HttpClientName)
+            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (response.StatusCode != System.Net.HttpStatusCode.PartialContent)
+        {
+            return false;
+        }
+
+        await using var body = await response.Content.ReadAsStreamAsync(timeout.Token);
+        await body.CopyToAsync(Stream.Null, timeout.Token);
+        return stream.Keyframes != null;
+    }
+
+    /// <summary>
+    /// Identifies the file behind a source whose URL changes at every request.
+    /// </summary>
+    private static string ContentKey(string sourceId, AIOStreamsMapping? mapping) =>
+        string.IsNullOrEmpty(mapping?.Release) || string.IsNullOrEmpty(mapping.Filename)
+            ? sourceId
+            : $"{mapping.ItemId:N}/{mapping.Release}/{mapping.Filename}";
+
+    /// <summary>
+    /// Gets the running task with the key or starts it. It is forgotten when it ends.
+    /// </summary>
+    private static Task<T> Join<T>(Dictionary<string, Task<T>> running, string key, Func<Task<T>> start)
+    {
+        lock (running)
+        {
+            if (!running.TryGetValue(key, out var task))
+            {
+                running[key] = task = Task.Run(async () =>
+                {
+                    try
+                    {
+                        return await start();
+                    }
+                    finally
+                    {
+                        lock (running)
+                        {
+                            running.Remove(key);
+                        }
+                    }
+                });
+            }
+
+            return task;
+        }
+    }
+
+    private static async Task WaitAsync(Task task, TimeSpan time, CancellationToken cancellationToken)
+    {
+        if (time > TimeSpan.Zero)
+        {
+            // Also ends when the client leaves; the task carries on
+            await Task.WhenAny(task, Task.Delay(time, cancellationToken));
+        }
+    }
+
+    private async Task<PreparedStream?> ProbeAsync(BaseItem item, MediaSourceInfo source, string content)
     {
         var key = CachePrefix + source.Id;
 
@@ -237,12 +359,11 @@ public class StreamPreparationService
                 Container = info.Container ?? source.Container,
                 RunTimeTicks = info.RunTimeTicks,
                 Bitrate = info.Bitrate,
-                MediaStreams = info.MediaStreams,
-                HasKeyframes = await ReadKeyframesAsync(item, source, info, timeout.Token)
+                MediaStreams = info.MediaStreams
             };
 
-            // Cached here too, so a retry finds it when the client that started the probe has left
-            _cache.Set(key, stream, CacheDuration);
+            // Cached here, so a retry finds it when the client that started the probe has left
+            _cache.Set(ContentPrefix + content, stream, CacheDuration);
             return stream;
         }
         catch (Exception ex)
@@ -251,49 +372,38 @@ public class StreamPreparationService
             _logger.LogWarning("[DynamicLibrary] Could not read the codecs of {Name}, playing it unchecked: {Error}", item.Name, ex.Message);
             return null;
         }
-        finally
-        {
-            _probes.TryRemove(source.Id, out _);
-        }
     }
 
     /// <summary>
-    /// Reads the keyframes of an MKV stream for Jellyfin's playlists. Returns whether they are known.
+    /// Reads the keyframes of an MKV stream for Jellyfin's playlists. Returns the stream with them, or unchanged
+    /// when they could not be read, in which case the next start tries again.
     /// </summary>
-    private async Task<bool> ReadKeyframesAsync(BaseItem item, MediaSourceInfo source, MediaInfo info, CancellationToken cancellationToken)
+    private async Task<PreparedStream> ReadKeyframesAsync(BaseItem item, string url, string content, PreparedStream stream)
     {
-        if (info.Container?.Contains("mkv", StringComparison.OrdinalIgnoreCase) != true || info.RunTimeTicks is not > 0)
+        var keyframes = new List<long>();
+        if (stream.Container?.Contains("mkv", StringComparison.OrdinalIgnoreCase) == true && stream.RunTimeTicks > 0)
         {
-            return false;
-        }
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(KeyframeTimeout);
-        try
-        {
-            var keyframes = await MatroskaCueReader.ReadAsync(
-                _httpClientFactory.CreateClient(StreamProxyService.HttpClientName),
-                StreamProxyService.ForServer(source.Path),
-                timeout.Token);
-            _logger.LogInformation("[DynamicLibrary] {Name}: {Count} keyframes in the index", item.Name, keyframes.Count);
-            if (keyframes.Count == 0)
+            using var timeout = new CancellationTokenSource(IndexReadTimeout);
+            try
             {
-                return false;
+                keyframes = await MatroskaCueReader.ReadAsync(
+                    _httpClientFactory.CreateClient(StreamProxyService.HttpClientName),
+                    StreamProxyService.ForServer(url),
+                    timeout.Token);
+                _logger.LogInformation("[DynamicLibrary] {Name}: {Count} keyframes in the index", item.Name, keyframes.Count);
             }
+            catch (Exception ex)
+            {
+                _logger.LogWarning("[DynamicLibrary] Could not read the keyframes of {Name}: {Error}", item.Name, ex.Message);
+                return stream;
+            }
+        }
 
-            // Kept longer than the prepared stream, whose lifetime restarts at every playback
-            var data = new KeyframeData(Math.Max(info.RunTimeTicks.Value, keyframes[^1]), keyframes);
-            StreamKeyframeRepository.Store(_cache, source.Id, data, TimeSpan.FromDays(7));
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(
-                "[DynamicLibrary] Could not read the keyframes of {Name}, subtitles may be off after resuming: {Error}",
-                item.Name,
-                ex.Message);
-            return false;
-        }
+        // An empty list means there is no index, so it is not looked for again
+        var end = Math.Max(stream.RunTimeTicks ?? 0, keyframes.LastOrDefault());
+        stream = stream with { Keyframes = new KeyframeData(end, keyframes) };
+        _cache.Set(ContentPrefix + content, stream, CacheDuration);
+        return stream;
     }
 
     /// <summary>
@@ -363,7 +473,7 @@ public class StreamPreparationService
         _logger.LogInformation("[DynamicLibrary] {Name}: {Method} ({Reasons})", item.Name, info.PlayMethod, info.TranscodeReasons);
     }
 
-    private sealed class PreparedStream
+    private sealed record PreparedStream
     {
         public string Url { get; init; } = string.Empty;
 
@@ -375,6 +485,11 @@ public class StreamPreparationService
 
         public IReadOnlyList<MediaStream> MediaStreams { get; init; } = Array.Empty<MediaStream>();
 
-        public bool HasKeyframes { get; init; }
+        /// <summary>
+        /// Gets the keyframes; null while they are unknown, empty when the file has no index.
+        /// </summary>
+        public KeyframeData? Keyframes { get; init; }
+
+        public bool HasKeyframes => Keyframes?.KeyframeTicks.Count > 0;
     }
 }

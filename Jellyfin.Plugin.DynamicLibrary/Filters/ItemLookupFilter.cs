@@ -1101,7 +1101,7 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
                 var filename = stream.BehaviorHints?.Filename;
 
                 // Store mapping so PlaybackInfoFilter can resolve it later
-                _itemCache.StoreAIOStreamsMapping(sourceId, item.Id, stream.Url!, filename);
+                _itemCache.StoreAIOStreamsMapping(sourceId, item.Id, stream.Url!, filename, stream.BehaviorHints?.BingeGroup);
 
                 // Detect container from URL/filename
                 var container = StreamContainerHelper.DetectContainer(stream.Url, filename);
@@ -1215,7 +1215,7 @@ public class ItemLookupFilter : IAsyncActionFilter, IOrderedFilter
                 var filename = stream.BehaviorHints?.Filename;
 
                 // Store mapping so PlaybackInfoFilter can resolve it later
-                _itemCache.StoreAIOStreamsMapping(sourceId, dto.Id, stream.Url!, filename);
+                _itemCache.StoreAIOStreamsMapping(sourceId, dto.Id, stream.Url!, filename, stream.BehaviorHints?.BingeGroup);
 
                 // Detect container from URL/filename
                 var container = StreamContainerHelper.DetectContainer(stream.Url, filename);
