@@ -298,6 +298,12 @@ public class SubtitleService
     /// </summary>
     public async Task<string?> GetSubtitleContentAsync(Guid itemId, string languageCode, double? videoFps, double? videoSeconds, CancellationToken cancellationToken = default)
     {
+        // Released with the video, so its timing is right whatever the frame rate
+        if (await TorrentSubtitleService.ReadAsync(itemId, languageCode, cancellationToken) is { } released)
+        {
+            return released;
+        }
+
         var content = await GetSubtitleContentAsync(itemId, languageCode, cancellationToken);
         if (content == null || videoFps is not > 0)
         {

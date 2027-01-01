@@ -47,6 +47,7 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         services.AddSingleton<SearchResultFactory>();
         services.AddSingleton<DynamicLibraryService>();
         services.AddSingleton<SubtitleService>();
+        services.AddSingleton<TorrentSubtitleService>();
         services.AddSingleton<PersistenceService>();
         services.AddSingleton<CatalogSyncService>();
         services.AddSingleton<StreamPreparationService>();

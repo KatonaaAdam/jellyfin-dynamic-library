@@ -176,6 +176,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public string AIOStreamsUrl { get; set; } = string.Empty;
 
     /// <summary>
+    /// Gets or sets the address of the stremhu-subtitles helper, which hands out the subtitle files of a torrent.
+    /// Nothing happens when it does not run; empty turns it off.
+    /// </summary>
+    public string TorrentSubtitlesUrl { get; set; } = "http://127.0.0.1:7071";
+
+    /// <summary>
     /// Gets or sets whether to probe HLS streams for accurate duration.
     /// When enabled, fetches m3u8 playlists to determine exact runtime.
     /// This helps with scrubbing on Android TV and other players.

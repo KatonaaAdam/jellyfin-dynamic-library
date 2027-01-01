@@ -237,6 +237,14 @@
             <h3 class="sectionTitle">AIOStreams Settings</h3>
 
             <div class="inputContainer">
+              <label class="inputLabel inputLabelUnfocused" for="txtTorrentSubtitlesUrl">Torrent Subtitles URL:</label>
+              <input is="emby-input" type="text" id="txtTorrentSubtitlesUrl" class="emby-input" placeholder="http://127.0.0.1:7071" />
+              <div class="fieldDescription">
+                Address of the stremhu-subtitles helper, which adds the subtitles that were released with the video. Empty turns it off.
+              </div>
+            </div>
+
+            <div class="inputContainer">
               <label class="inputLabel inputLabelUnfocused" for="txtAIOStreamsUrl">AIOStreams Addon URL:</label>
               <input is="emby-input" type="text" id="txtAIOStreamsUrl" class="emby-input" placeholder="https://aiostreams.elfhosted.com/E2_xxxxx" />
               <div class="fieldDescription">
@@ -598,6 +606,7 @@
 
         // Cache DOM elements - AIOStreams settings
         const txtAIOStreamsUrl = document.querySelector('#txtAIOStreamsUrl');
+        const txtTorrentSubtitlesUrl = document.querySelector('#txtTorrentSubtitlesUrl');
         const chkEnableHlsProbing = document.querySelector('#chkEnableHlsProbing');
         const aiostreamsSettings = document.querySelector('#aiostreamsSettings');
 
@@ -732,6 +741,7 @@
 
             // AIOStreams settings
             txtAIOStreamsUrl.value = config.AIOStreamsUrl || '';
+            txtTorrentSubtitlesUrl.value = config.TorrentSubtitlesUrl ?? '';
             chkEnableHlsProbing.checked = config.EnableHlsProbing ?? false;
 
             // Subtitle settings
@@ -812,6 +822,7 @@
 
             // AIOStreams settings
             config.AIOStreamsUrl = txtAIOStreamsUrl.value.trim();
+            config.TorrentSubtitlesUrl = txtTorrentSubtitlesUrl.value.trim();
             config.EnableHlsProbing = chkEnableHlsProbing.checked;
 
             // Subtitle settings

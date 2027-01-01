@@ -207,7 +207,7 @@ try:
            "-g", "250", "-sc_threshold", "0", "-c:s", "srt", "-c:a", "ac3", "-ac", "2", "-metadata:s:a:0", "language=hun", "-metadata:s:a:1", "language=eng",
            "-disposition:a:0", "default", "-disposition:a:1", "0", work / "film.mkv")
     config = call(f"/Plugins/{PLUGIN}/Configuration")
-    config.update(StreamProvider="AIOStreams", AIOStreamsUrl=f"http://127.0.0.1:8098/api/{KEY}/manifest.json")
+    config.update(StreamProvider="AIOStreams", TorrentSubtitlesUrl="http://127.0.0.1:9", AIOStreamsUrl=f"http://127.0.0.1:8098/api/{KEY}/manifest.json")
     call(f"/Plugins/{PLUGIN}/Configuration", config)
     film = movies["tt3808342"]["Id"]
     version = call(f"/Users/{user}/Items/{film}")["MediaSources"]
@@ -274,6 +274,26 @@ try:
     call(f"/Items/{episode['Id']}", {**dto, "PremiereDate": None})
     check("episode air date removed", not call(f"/Users/{user}/Items/{episode['Id']}").get("PremiereDate"))
     check("synced episode without air date plays from the source", bool(play(episode["Id"], "aac").get("TranscodingUrl")))
+    # Subtitles released with the video; the helper is not running at first
+    def subtitles_of(source):
+        return [s for s in source["MediaStreams"] if s["Type"] == "Subtitle"]
+
+    check("playback works without the subtitle helper", subtitles_of(play(film, "aac")) == [])
+    config = call(f"/Plugins/{PLUGIN}/Configuration")
+    call(f"/Plugins/{PLUGIN}/Configuration", {**config, "TorrentSubtitlesUrl": "http://127.0.0.1:8098", "SubtitleLanguages": "hu"})
+    check("a torrent without subtitles adds none", subtitles_of(play(film, "aac")) == [])
+    set_state(subtitles=True)
+    source = play(film, "aac")
+    found = subtitles_of(source)
+    check("the torrent's subtitle is offered in the chosen language only", [(s["Language"], s.get("Title")) for s in found] == [("hu", "Magyar (nCore)")], found)
+    link = found[0]["DeliveryUrl"].lstrip("/").replace(".vtt", ".js")
+    event = json.loads(call("/" + link, raw=True))["TrackEvents"][0]
+    check("its times and letters are untouched", (event["StartPositionTicks"], event["Text"]) == (10_000_000, "árvíztűrő"), (link, event))
+    check("it is not turned on for a film with Hungarian sound", source.get("DefaultSubtitleStreamIndex") != found[0]["Index"])
+    source = play(film, "aac", MediaSourceId=source["Id"], AudioStreamIndex=3)
+    check("it is turned on for a film with English sound", source.get("DefaultSubtitleStreamIndex") == subtitles_of(source)[0]["Index"],
+          (source.get("DefaultAudioStreamIndex"), source.get("DefaultSubtitleStreamIndex")))
+    set_state()
     # A slow torrent delivers the index, at the end of the file, long after the start
     season = {e["IndexNumber"]: e["Id"] for e in items("Episode", Limit=200) if e.get("ParentIndexNumber") == 1}
 

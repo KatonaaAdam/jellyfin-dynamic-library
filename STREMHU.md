@@ -63,6 +63,17 @@ ellenőrzi a kodekeket, és átkódolja, amit a lejátszó nem tud (például a 
 ezeket nem törli; ha nem kellenek, a Jellyfinben törölheted őket. Ha egy keresett cím már bent van a könyvtárban más
 (például magyar) címmel, a keresés azt mutatja.
 
+## Felirat az nCore-ról
+
+Sok torrentben a videó mellett külön feliratfájl is van, pontosan ahhoz a videóhoz időzítve. Ezt egy kis kiegészítő adja át
+a pluginnak, mert a StremHU Source csak a videókat mutatja meg. Telepítés (utána a Dockerrel együtt indul):
+
+    docker compose -f D:\ADAM\GIT\jellyfin-stremhu-catalog\stremhu-subtitles\docker-compose.yaml up -d --build
+
+A lejátszóban „Magyar (nCore)” néven jelenik meg, és magától bekapcsol, kivéve ha a hang is magyar, vagy ha a Jellyfinben
+kikapcsoltad a feliratokat. Ha a torrentben nincs felirat, vagy még nem töltődött le, az OpenSubtitles felirata marad.
+A kiegészítő csak olvassa a StremHU Source adatait, és csak erről a gépről érhető el (`127.0.0.1:7071`).
+
 ## Hibaelhárítás
 
 | Jelenség | Ok |
@@ -81,6 +92,7 @@ A kulcs jelszóként kezelendő. A plugin nem írja naplóba, de a beállításf
 
     dotnet build Jellyfin.Plugin.DynamicLibrary -c Release
     python tests/integration_test.py <üres munkamappa>
+    python tests/test_subtitle_helper.py
 
 A teszt a telepített Jellyfin programot indítja el a 8097-es porton, saját adatmappával, a StremHU-t pedig egy helyi
 tesztszerver helyettesíti.

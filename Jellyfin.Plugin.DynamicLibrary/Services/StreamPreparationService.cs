@@ -41,6 +41,9 @@ public class StreamPreparationService
 
     private static readonly TimeSpan IndexReadTimeout = TimeSpan.FromMinutes(10);
 
+    // The file usually arrives with the start or the end of the video, which have been read by then
+    private static readonly TimeSpan SubtitleWait = TimeSpan.FromSeconds(5);
+
     private static readonly TimeSpan ClientWait = TimeSpan.FromSeconds(20);
 
     // Running reads by content key: a retry joins the running one instead of starting over
@@ -54,6 +57,7 @@ public class StreamPreparationService
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IMemoryCache _cache;
     private readonly DynamicItemCache _itemCache;
+    private readonly TorrentSubtitleService _torrentSubtitles;
     private readonly ILogger<StreamPreparationService> _logger;
 
     public StreamPreparationService(
@@ -64,6 +68,7 @@ public class StreamPreparationService
         IHttpClientFactory httpClientFactory,
         IMemoryCache cache,
         DynamicItemCache itemCache,
+        TorrentSubtitleService torrentSubtitles,
         ILogger<StreamPreparationService> logger)
     {
         _mediaEncoder = mediaEncoder;
@@ -73,6 +78,7 @@ public class StreamPreparationService
         _httpClientFactory = httpClientFactory;
         _cache = cache;
         _itemCache = itemCache;
+        _torrentSubtitles = torrentSubtitles;
         _logger = logger;
     }
 
@@ -165,7 +171,10 @@ public class StreamPreparationService
 
         // Embedded subtitles are left out: extracting them would mean downloading the whole file first
         var nextIndex = stream.MediaStreams.Max(s => s.Index) + 1;
-        var external = source.MediaStreams.Where(s => s.Type == MediaStreamType.Subtitle).ToList();
+        var timeLeft = ClientWait - waited.Elapsed;
+        var released = await _torrentSubtitles.GetStreamsAsync(
+            item.Id, item.Name, source.Path, timeLeft < SubtitleWait ? timeLeft : SubtitleWait, context.HttpContext.RequestAborted);
+        var external = released.Concat(source.MediaStreams.Where(s => s.Type == MediaStreamType.Subtitle)).ToList();
         var video = stream.MediaStreams.FirstOrDefault(s => s.Type == MediaStreamType.Video);
         var fps = video?.RealFrameRate ?? video?.AverageFrameRate;
         foreach (var subtitle in external)
@@ -186,6 +195,7 @@ public class StreamPreparationService
         source.DefaultAudioStreamIndex = source.GetDefaultAudioStream(null)?.Index;
 
         Decide(context, item, source, response.PlaySessionId ??= Guid.NewGuid().ToString("N"), firstUse);
+        SelectSubtitle(context, source, released.FirstOrDefault());
         response.MediaSources = new[] { source };
         return response;
     }
@@ -404,6 +414,26 @@ public class StreamPreparationService
         stream = stream with { Keyframes = new KeyframeData(end, keyframes) };
         _cache.Set(ContentPrefix + content, stream, CacheDuration);
         return stream;
+    }
+
+    /// <summary>
+    /// Turns the subtitle on by default, unless the sound is in the same language or the user does not want subtitles.
+    /// </summary>
+    private void SelectSubtitle(ActionExecutingContext context, MediaSourceInfo source, MediaStream? subtitle)
+    {
+        if (subtitle == null
+            || !Guid.TryParse(context.HttpContext.User.FindFirstValue("Jellyfin-UserId"), out var userId)
+            || _userManager.GetUserById(userId) is not { } user
+            || user.SubtitleMode is SubtitlePlaybackMode.None or SubtitlePlaybackMode.OnlyForced)
+        {
+            return;
+        }
+
+        var audio = source.MediaStreams.FirstOrDefault(s => s.Type == MediaStreamType.Audio && s.Index == source.DefaultAudioStreamIndex);
+        if (string.IsNullOrEmpty(audio?.Language) || SubtitleConverter.NormalizeLanguageCode(audio.Language) != subtitle.Language)
+        {
+            source.DefaultSubtitleStreamIndex = subtitle.Index;
+        }
     }
 
     /// <summary>

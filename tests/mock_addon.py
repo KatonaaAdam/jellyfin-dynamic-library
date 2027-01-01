@@ -88,6 +88,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         state = json.loads(self.state_path.read_text("utf-8")) if self.state_path.exists() else {}
+        if self.path.startswith("/subtitles/"):  # the stremhu-subtitles helper
+            subtitle = {"language": "hu", "source": "ncore", "vtt": "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nárvíztűrő\n\n"}
+            return self.send(200, {"pending": False, "subtitles": [dict(subtitle, language="en"), subtitle] if state.get("subtitles") else []})
         if self.path == "/search/manifest.json":
             return self.send(200, {
                 "id": "mock-search", "version": "0.0.1", "name": "Mock Search", "resources": ["catalog"],
